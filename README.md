@@ -20,4 +20,8 @@ Cache eviction policy simulator, benchmarking engine, and full-stack visualizer 
 - [`cachex-frontend/`](cachex-frontend/README.md) — **React + TypeScript + Vite Dashboard**:
   - Interactive Step-by-Step Visualizer (FIFO / LRU / LFU side-by-side playback & trace table)
   - Synthetic Workload Lab (`Zipfian`, `RecencyBiased`, `Uniform`, `Sequential`)
-  - Benchmark Explorer (saved E1 charts + live `SMALL` runner)
+  - Benchmark Explorer (saved E1/E2/E3/E5 charts + live `SMALL` runner)
+
+- [`cachex-jmh/`](cachex-jmh/README.md) — **OpenJDK JMH Microbenchmark Cross-Check**:
+  - Forked JMH + `-prof gc` allocation-rate verification matching the custom harness within `0.01 B/op`
+

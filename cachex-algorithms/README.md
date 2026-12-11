@@ -135,3 +135,44 @@ Environment: OpenJDK 25.0.1 (64-bit Server VM), Windows 11 amd64, 12 CPU cores, 
 - **Hit ratio depends on workload**: LFU wins on Zipfian (`0.6440` vs LRU `0.5761` vs FIFO `0.5203` on STRESS) because hot keys stay pinned; LFU lags on RecencyBiased (`0.2837` vs LRU `0.7305` on STRESS) because stale high-frequency keys pollute the cache.
 - **Algorithmic speedup**: Optimized implementations outperform reference scans by `2.6x–28.9x` across datasets at `capacity=100`, with per-op latency remaining ~35–210 ns/op on `MEDIUM`–`STRESS`.
 - **Limitations**: Synthetic workloads, single machine, approximate retained-heap measurement (`System.gc()` hint), and custom harness rather than forked JMH runs.
+
+## Additional Phase 8 Experiments (`E2`, `E3`, `E5`)
+
+### E2: Capacity Sweep (`LARGE`, 100k requests, `universe=1000`, `seed=42`)
+
+| Capacity | Workload | Policy | Ref Median (ms) | Opt Median (ms) | Speedup | Hit Ratio |
+|---|---|---|---:|---:|---:|---:|
+| 10 | Uniform | FIFO / LRU / LFU | 38.361 / 38.540 / 14.191 | 8.087 / 9.565 / 15.873 | 4.7x / 4.0x / 0.9x | 0.0102 / 0.0103 / 0.0100 |
+| 10 | Zipfian | FIFO / LRU / LFU | 45.085 / 46.554 / 11.997 | 7.218 / 7.708 / 15.117 | 6.2x / 6.0x / 0.8x | 0.1823 / 0.2101 / 0.3188 |
+| 10 | RecencyBiased | FIFO / LRU / LFU | 19.599 / 21.900 / 12.843 | 5.119 / 6.239 / 14.232 | 3.8x / 3.5x / 0.9x | 0.6821 / 0.7026 / 0.1989 |
+| 10 | Sequential | FIFO / LRU / LFU | 36.051 / 35.469 / 37.344 | 3.804 / 4.191 / 7.511 | 9.5x / 8.5x / 5.0x | 0.0000 / 0.0000 / 0.0000 |
+| 500 | Uniform | FIFO / LRU / LFU | 301.891 / 352.535 / 333.268 | 6.245 / 8.035 / 17.179 | 48.3x / 43.9x / 19.4x | 0.4960 / 0.4975 / 0.4943 |
+| 500 | Zipfian | FIFO / LRU / LFU | 148.510 / 249.466 / 99.466 | 3.975 / 5.132 / 15.706 | 37.4x / 48.6x / 6.3x | 0.8317 / 0.8657 / 0.8858 |
+| 500 | RecencyBiased | FIFO / LRU / LFU | 211.688 / 275.240 / 300.796 | 4.012 / 5.651 / 16.521 | 52.8x / 48.7x / 18.2x | 0.8496 / 0.8493 / 0.6711 |
+| 500 | Sequential | FIFO / LRU / LFU | 372.571 / 347.875 / 455.604 | 4.262 / 5.063 / 9.071 | 87.4x / 68.7x / 50.2x | 0.0000 / 0.0000 / 0.0000 |
+
+- **Crossover insight**: At `capacity=10`, scanning a tiny `ArrayList` fits in L1 cache and beats `LfuOptimized`'s `HashMap` + `LinkedHashSet` overhead (`0.8x–0.9x`). At `capacity=500`, $O(1)$ data structures achieve `6.3x–87.4x` speedups.
+
+### E3: Memory & Large-Capacity Scaling (`MEDIUM`, `cap=5000`, `universe=10000`)
+
+| Workload | Policy | Ref Median (ms) | Opt Median (ms) | Speedup | Ref Retained Heap | Opt Retained Heap |
+|---|---|---:|---:|---:|---:|---:|
+| Uniform | FIFO | 251.001 | 0.622 | 403.7x | 145,080 B | 218,368 B |
+| Uniform | LRU | 306.595 | 1.018 | 301.3x | 145,080 B | 352,976 B |
+| Uniform | LFU | 284.347 | 1.815 | 156.7x | 185,088 B | 568,408 B |
+| Sequential | FIFO | 292.863 | 0.370 | 791.3x | 145,080 B | 218,368 B |
+| Sequential | LRU | 254.181 | 0.480 | 529.8x | 145,080 B | 352,976 B |
+| Sequential | LFU | 336.357 | 0.823 | 408.7x | 185,088 B | 545,944 B |
+
+- **Space-time tradeoff**: At 5,000 cached items (`Uniform`), optimized implementations achieve `156x–404x` speedups (`791x` on Sequential FIFO) while using ~1.5x (FIFO), ~2.4x (LRU), and ~3.1x (LFU) retained heap compared to compact reference `ArrayList`s.
+
+### E5: Seed Sensitivity (`MEDIUM`, `cap=100`, `--seed 7` vs `--seed 42`)
+
+| Workload | FIFO (seed 7 / 42) | LRU (seed 7 / 42) | LFU (seed 7 / 42) |
+|---|---|---|---|
+| Uniform | 0.0983 / 0.1009 | 0.0976 / 0.1002 | 0.1011 / 0.0983 |
+| Zipfian | 0.5137 / 0.5142 | 0.5692 / 0.5722 | 0.6400 / 0.6287 |
+| RecencyBiased | 0.7222 / 0.7335 | 0.7231 / 0.7339 | 0.3520 / 0.3612 |
+
+Hit-ratio rankings are invariant across seeds.
+

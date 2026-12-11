@@ -3,11 +3,20 @@ import { BarChart3, Play } from "lucide-react";
 import { getSavedBenchmarks, runLiveBenchmark } from "../api";
 import type { Algorithm, BenchmarkRow, DatasetName, WorkloadType } from "../types";
 
+const SAVED_SUITES: { id: string; label: string; defaultDataset: DatasetName }[] = [
+  { id: "e1-cap100", label: "E1: Main Sweep (cap 100, SMALL–STRESS)", defaultDataset: "STRESS" },
+  { id: "e2-cap10", label: "E2: Small Capacity (cap 10, MEDIUM–LARGE)", defaultDataset: "LARGE" },
+  { id: "e2-cap500", label: "E2: Large Capacity (cap 500, MEDIUM–LARGE)", defaultDataset: "LARGE" },
+  { id: "e3-memory", label: "E3: Memory Profile (cap 5000, MEDIUM)", defaultDataset: "MEDIUM" },
+  { id: "e5-seed7", label: "E5: Seed Sensitivity (seed 7, MEDIUM)", defaultDataset: "MEDIUM" },
+];
+
 function shortWorkload(w: string): string {
   return w.split("(")[0];
 }
 
 export function BenchmarkTab() {
+  const [suite, setSuite] = useState<string>("e1-cap100");
   const [rows, setRows] = useState<BenchmarkRow[]>([]);
   const [env, setEnv] = useState<Record<string, string>>({});
   const [dataset, setDataset] = useState<DatasetName>("STRESS");
@@ -16,20 +25,29 @@ export function BenchmarkTab() {
   const [liveRunning, setLiveRunning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await getSavedBenchmarks("e1-cap100");
-        setRows(data.results);
-        setEnv(data.environment ?? {});
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load E1 benchmarks");
-      } finally {
-        setLoading(false);
+  async function loadSuite(suiteId: string, preferredDataset?: DatasetName) {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await getSavedBenchmarks(suiteId);
+      setRows(data.results);
+      setEnv(data.environment ?? {});
+      const datasets = Array.from(new Set(data.results.map((r) => r.dataset)));
+      if (preferredDataset && datasets.includes(preferredDataset)) {
+        setDataset(preferredDataset);
+      } else if (datasets.length > 0) {
+        setDataset(datasets[datasets.length - 1]);
       }
-    })();
+      setWorkloadFilter("ALL");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to load suite '${suiteId}'`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadSuite("e1-cap100", "STRESS");
   }, []);
 
   async function handleLiveSmallRun() {
@@ -122,6 +140,25 @@ export function BenchmarkTab() {
 
         <div className="controls-grid">
           <div className="field">
+            <label>Experiment Suite</label>
+            <select
+              value={suite}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSuite(nextId);
+                const meta = SAVED_SUITES.find((s) => s.id === nextId);
+                void loadSuite(nextId, meta?.defaultDataset);
+              }}
+            >
+              {SAVED_SUITES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
             <label>Dataset</label>
             <select
               value={dataset}
@@ -155,14 +192,14 @@ export function BenchmarkTab() {
       </div>
 
       {error && <div className="error-banner">{error}</div>}
-      {loading && <div className="panel muted">Loading saved E1 benchmark results...</div>}
+      {loading && <div className="panel muted">Loading saved benchmark suite...</div>}
 
       {!loading && pairedByPolicy.length > 0 && (
         <>
           <div className="panel">
             <div className="panel-header">
               <h3 className="panel-title">
-                Reference vs Optimized Median Time (ms) — {dataset}
+                Reference vs Optimized Median Time (ms) — {dataset} (cap {filtered[0]?.capacity})
               </h3>
               <span className="muted">Lower is faster · Speedup = Ref / Opt</span>
             </div>
@@ -250,6 +287,7 @@ export function BenchmarkTab() {
                     <th>Throughput (ops/s)</th>
                     <th>CV%</th>
                     <th>Hit Ratio</th>
+                    <th>Retained Heap</th>
                     <th>Alloc/Run</th>
                   </tr>
                 </thead>
@@ -270,6 +308,9 @@ export function BenchmarkTab() {
                       </td>
                       <td className="mono">{r.cvPercent.toFixed(1)}%</td>
                       <td className="mono">{(r.hitRatio * 100).toFixed(2)}%</td>
+                      <td className="mono">
+                        {(r.retainedHeapBytes / 1024).toFixed(1)} KB
+                      </td>
                       <td className="mono">
                         {(r.allocatedBytesPerRun / 1024).toFixed(1)} KB
                       </td>

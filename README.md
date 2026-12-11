@@ -1,6 +1,6 @@
 # CacheX
 
-Cache eviction policy simulator, benchmarking engine, and integration platform comparing **FIFO**, **LRU**, and **LFU**.
+Cache eviction policy simulator, benchmarking engine, and full-stack visualizer comparing **FIFO**, **LRU**, and **LFU**.
 
 ## Modules
 
@@ -13,6 +13,11 @@ Cache eviction policy simulator, benchmarking engine, and integration platform c
 
 - [`cachex-backend/`](cachex-backend/README.md) — **FastAPI HTTP Gateway**:
   - Async subprocess bridge (`asyncio.to_thread`) invoking `cachex.jar`
-  - Endpoints for `simulate`, `compare`, `workload`, `simulate-workload`, `benchmark`, and precomputed `benchmarks/saved`
+  - Endpoints for `simulate`, `compare`, `workload`, `simulate-workload`, `benchmark`, and `benchmarks/saved`
   - Pydantic v2 validation & HTTP error mapping + CORS middleware
   - 10 pytest integration tests (`python -m pytest -v`)
+
+- [`cachex-frontend/`](cachex-frontend/README.md) — **React + TypeScript + Vite Dashboard**:
+  - Interactive Step-by-Step Visualizer (FIFO / LRU / LFU side-by-side playback & trace table)
+  - Synthetic Workload Lab (`Zipfian`, `RecencyBiased`, `Uniform`, `Sequential`)
+  - Benchmark Explorer (saved E1 charts + live `SMALL` runner)

@@ -1,0 +1,11 @@
+target/
+*.jar
+!**/gradle-wrapper.jar
+*.class
+*.log
+*.jfr
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

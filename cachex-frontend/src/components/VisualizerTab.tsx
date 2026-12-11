@@ -1,14 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
-import { Pause, Play, RotateCcw, SkipBack, SkipForward, Sparkles } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  Database,
+  Layers,
+  LogOut,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+} from "lucide-react";
 import { comparePolicies, simulatePolicy } from "../api";
 import type { Algorithm, Implementation, SimulateResult } from "../types";
+import { buildStepInsights, type StepInsight } from "../utils/traceAnalytics";
 
 const PRESETS: { label: string; cap: number; seq: string }[] = [
-  { label: "Phase 3 Dry Run", cap: 3, seq: "A, B, C, A, D, B" },
   { label: "FIFO vs LRU Divergence", cap: 3, seq: "A, B, C, A, A, D, B" },
+  { label: "Phase 3 Dry Run", cap: 3, seq: "A, B, C, A, D, B" },
   { label: "LFU Frequency Pinning", cap: 3, seq: "A, A, A, B, C, D, B, E, A" },
-  { label: "Thrashing (Cap 2)", cap: 2, seq: "P1, P2, P3, P1, P2, P3, P1, P2, P3" },
+  { label: "Scan Thrashing (Cap 2)", cap: 2, seq: "P1, P2, P3, P1, P2, P3, P1, P2, P3" },
 ];
+
+const POLICY_SUBTITLE: Record<Algorithm, string> = {
+  FIFO: "HashMap + ArrayDeque (Insertion Queue)",
+  LRU: "HashMap + Doubly Linked List",
+  LFU: "HashMap + LinkedHashSet Buckets + minFreq",
+};
 
 function parseRequests(raw: string): string[] {
   return raw
@@ -27,11 +46,15 @@ export function VisualizerTab() {
   const [results, setResults] = useState<SimulateResult[]>([]);
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
-  const [speedMs, setSpeedMs] = useState<number>(750);
+  const [speedMs, setSpeedMs] = useState<number>(800);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const requests = useMemo(() => parseRequests(rawRequests), [rawRequests]);
+  const insightsByPolicy = useMemo(
+    () => results.map((res) => ({ result: res, insights: buildStepInsights(res) })),
+    [results],
+  );
   const totalSteps = results[0]?.steps.length ?? 0;
 
   async function runSimulation(
@@ -89,26 +112,22 @@ export function VisualizerTab() {
     return () => window.clearTimeout(timer);
   }, [playing, stepIdx, totalSteps, speedMs]);
 
-  function runningStatsUpTo(res: SimulateResult, idx: number) {
-    const slice = res.steps.slice(0, idx + 1);
-    const hits = slice.filter((s) => s.hit).length;
-    const misses = slice.length - hits;
-    const evictions = slice.filter((s) => s.evictedKey !== null).length;
-    const hitRatio = slice.length === 0 ? 0 : hits / slice.length;
-    return { hits, misses, evictions, hitRatio };
-  }
-
   return (
     <div>
       <div className="panel">
         <div className="panel-header">
-          <h2 className="panel-title">
-            <Sparkles size={18} color="#38bdf8" />
-            Step-by-Step Cache Simulation
-          </h2>
+          <div>
+            <h2 className="panel-title">
+              <Sparkles size={18} color="#38bdf8" />
+              Policy State &amp; Data-Structure Visualizer
+            </h2>
+            <p className="muted" style={{ margin: "4px 0 0" }}>
+              Inspect exact internal structures: FIFO queue order, LRU doubly-linked list promotions, and LFU frequency buckets.
+            </p>
+          </div>
           <button
             className="btn btn-primary"
-            disabled={loading}
+            disabled={loading || requests.length === 0}
             onClick={() => void runSimulation()}
           >
             {loading ? "Running..." : "Run Simulation"}
@@ -117,14 +136,29 @@ export function VisualizerTab() {
 
         <div className="controls-grid">
           <div className="field">
-            <label>View Mode</label>
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value as "compare" | "single")}
-            >
-              <option value="compare">Compare FIFO / LRU / LFU</option>
-              <option value="single">Single Policy</option>
-            </select>
+            <label>Comparison Mode</label>
+            <div className="segmented">
+              <button
+                type="button"
+                className={mode === "compare" ? "seg-active" : ""}
+                onClick={() => {
+                  setMode("compare");
+                  void runSimulation("compare", algorithm, implementation, capacity, rawRequests);
+                }}
+              >
+                Compare All 3
+              </button>
+              <button
+                type="button"
+                className={mode === "single" ? "seg-active" : ""}
+                onClick={() => {
+                  setMode("single");
+                  void runSimulation("single", algorithm, implementation, capacity, rawRequests);
+                }}
+              >
+                Single Policy
+              </button>
+            </div>
           </div>
 
           {mode === "single" && (
@@ -132,7 +166,11 @@ export function VisualizerTab() {
               <label>Policy</label>
               <select
                 value={algorithm}
-                onChange={(e) => setAlgorithm(e.target.value as Algorithm)}
+                onChange={(e) => {
+                  const next = e.target.value as Algorithm;
+                  setAlgorithm(next);
+                  void runSimulation(mode, next, implementation, capacity, rawRequests);
+                }}
               >
                 <option value="FIFO">FIFO</option>
                 <option value="LRU">LRU</option>
@@ -142,7 +180,7 @@ export function VisualizerTab() {
           )}
 
           <div className="field">
-            <label>Implementation</label>
+            <label>Engine Implementation</label>
             <select
               value={implementation}
               onChange={(e) => setImplementation(e.target.value as Implementation)}
@@ -165,17 +203,20 @@ export function VisualizerTab() {
         </div>
 
         <div className="field" style={{ marginTop: 12 }}>
-          <label>Request Sequence ({requests.length} requests — comma or space separated)</label>
+          <label>Request Stream ({requests.length} requests — comma or space separated)</label>
           <input
             type="text"
             className="mono"
             value={rawRequests}
             onChange={(e) => setRawRequests(e.target.value)}
-            placeholder="A, B, C, A, D, B"
+            placeholder="A, B, C, A, A, D, B"
           />
         </div>
 
         <div className="chip-row">
+          <span className="muted" style={{ alignSelf: "center", fontSize: "0.78rem" }}>
+            Presets:
+          </span>
           {PRESETS.map((p) => (
             <button
               key={p.label}
@@ -197,181 +238,129 @@ export function VisualizerTab() {
 
       {totalSteps > 0 && (
         <>
-          <div className="playback-bar">
-            <button
-              className="btn"
-              onClick={() => {
-                setPlaying(false);
-                setStepIdx(0);
-              }}
-              title="Reset to step 1"
-            >
-              <RotateCcw size={15} />
-            </button>
-            <button
-              className="btn"
-              disabled={stepIdx <= 0}
-              onClick={() => {
-                setPlaying(false);
-                setStepIdx((i) => Math.max(0, i - 1));
-              }}
-              title="Previous step"
-            >
-              <SkipBack size={15} />
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => {
-                if (stepIdx >= totalSteps - 1) setStepIdx(0);
-                setPlaying((p) => !p);
-              }}
-            >
-              {playing ? <Pause size={15} /> : <Play size={15} />}
-              {playing ? "Pause" : "Play"}
-            </button>
-            <button
-              className="btn"
-              disabled={stepIdx >= totalSteps - 1}
-              onClick={() => {
-                setPlaying(false);
-                setStepIdx((i) => Math.min(totalSteps - 1, i + 1));
-              }}
-              title="Next step"
-            >
-              <SkipForward size={15} />
-            </button>
+          <div className="panel" style={{ padding: "14px 16px" }}>
+            <div className="playback-bar" style={{ marginBottom: 12 }}>
+              <button
+                className="btn"
+                onClick={() => {
+                  setPlaying(false);
+                  setStepIdx(0);
+                }}
+                title="Reset to step 1"
+              >
+                <RotateCcw size={15} />
+              </button>
+              <button
+                className="btn"
+                disabled={stepIdx <= 0}
+                onClick={() => {
+                  setPlaying(false);
+                  setStepIdx((i) => Math.max(0, i - 1));
+                }}
+                title="Previous step"
+              >
+                <SkipBack size={15} />
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  if (stepIdx >= totalSteps - 1) setStepIdx(0);
+                  setPlaying((p) => !p);
+                }}
+              >
+                {playing ? <Pause size={15} /> : <Play size={15} />}
+                {playing ? "Pause" : "Play"}
+              </button>
+              <button
+                className="btn"
+                disabled={stepIdx >= totalSteps - 1}
+                onClick={() => {
+                  setPlaying(false);
+                  setStepIdx((i) => Math.min(totalSteps - 1, i + 1));
+                }}
+                title="Next step"
+              >
+                <SkipForward size={15} />
+              </button>
 
-            <input
-              className="scrubber"
-              type="range"
-              min={0}
-              max={totalSteps - 1}
-              value={stepIdx}
-              onChange={(e) => {
-                setPlaying(false);
-                setStepIdx(Number(e.target.value));
-              }}
-            />
+              <input
+                className="scrubber"
+                type="range"
+                min={0}
+                max={totalSteps - 1}
+                value={stepIdx}
+                onChange={(e) => {
+                  setPlaying(false);
+                  setStepIdx(Number(e.target.value));
+                }}
+              />
 
-            <span className="mono muted">
-              Step {stepIdx + 1} / {totalSteps} (key:{" "}
-              <strong style={{ color: "var(--text)" }}>
-                {results[0].steps[stepIdx]?.key}
-              </strong>
-              )
-            </span>
+              <span className="mono muted">
+                Step <strong style={{ color: "var(--text)" }}>{stepIdx + 1}</strong> / {totalSteps}
+              </span>
 
-            <select
-              value={speedMs}
-              onChange={(e) => setSpeedMs(Number(e.target.value))}
-              style={{
-                background: "var(--bg-input)",
-                border: "1px solid var(--border)",
-                borderRadius: 8,
-                padding: "6px 8px",
-                fontSize: "0.82rem",
-              }}
-            >
-              <option value={1200}>0.5x</option>
-              <option value={750}>1x</option>
-              <option value={350}>2x</option>
-            </select>
+              <select
+                value={speedMs}
+                onChange={(e) => setSpeedMs(Number(e.target.value))}
+                className="speed-select"
+              >
+                <option value={1300}>0.5x</option>
+                <option value={800}>1x</option>
+                <option value={350}>2x</option>
+              </select>
+            </div>
+
+            <div className="tape-wrap">
+              {results[0].steps.map((s, idx) => {
+                const stateClass =
+                  idx === stepIdx ? "tape-active" : idx < stepIdx ? "tape-done" : "tape-pending";
+                return (
+                  <button
+                    key={`${s.step}-${s.key}`}
+                    type="button"
+                    className={`tape-pill ${stateClass}`}
+                    onClick={() => {
+                      setPlaying(false);
+                      setStepIdx(idx);
+                    }}
+                  >
+                    <span className="tape-num">#{s.step}</span>
+                    <span className="tape-key mono">{s.key}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="cards-grid">
-            {results.map((res) => {
-              const step = res.steps[stepIdx];
-              const live = runningStatsUpTo(res, stepIdx);
+            {insightsByPolicy.map(({ result, insights }) => {
+              const insight = insights[stepIdx];
               return (
-                <div className="policy-card" key={res.algorithm}>
-                  <div className="policy-header">
-                    <span className={`policy-badge policy-${res.algorithm}`}>
-                      {res.algorithm}
-                    </span>
-                    <span className="muted">
-                      {res.implementation} · cap {res.capacity}
-                    </span>
-                  </div>
-
-                  <div className="step-outcome">
-                    <span className="mono" style={{ fontWeight: 700 }}>
-                      get({step.key})
-                    </span>
-                    {step.hit ? (
-                      <span className="badge-hit">HIT</span>
-                    ) : (
-                      <span className="badge-miss">MISS → put({step.key})</span>
-                    )}
-                    {step.evictedKey && (
-                      <span className="badge-evict">Evicted {step.evictedKey}</span>
-                    )}
-                  </div>
-
-                  <div className="muted" style={{ marginBottom: 6 }}>
-                    Cache State (next eviction victim first):
-                  </div>
-                  <div className="slots-row">
-                    {step.state.length === 0 ? (
-                      <span className="muted">[empty]</span>
-                    ) : (
-                      step.state.map((k, idx) => (
-                        <div
-                          key={`${k}-${idx}`}
-                          className={`slot ${idx === 0 ? "victim" : ""} ${
-                            k === step.key ? "active-key" : ""
-                          }`}
-                        >
-                          {k}
-                          {idx === 0 && <span className="slot-tag">victim</span>}
-                        </div>
-                      ))
-                    )}
-                  </div>
-
-                  <div className="stats-mini">
-                    <div className="stat-box">
-                      <div className="val" style={{ color: "var(--hit)" }}>
-                        {live.hits}
-                      </div>
-                      <div className="lbl">Hits</div>
-                    </div>
-                    <div className="stat-box">
-                      <div className="val" style={{ color: "var(--miss)" }}>
-                        {live.misses}
-                      </div>
-                      <div className="lbl">Misses</div>
-                    </div>
-                    <div className="stat-box">
-                      <div className="val" style={{ color: "var(--evict)" }}>
-                        {live.evictions}
-                      </div>
-                      <div className="lbl">Evictions</div>
-                    </div>
-                    <div className="stat-box">
-                      <div className="val">{(live.hitRatio * 100).toFixed(1)}%</div>
-                      <div className="lbl">Hit Ratio</div>
-                    </div>
-                  </div>
-                </div>
+                <PolicyVisualizerCard
+                  key={result.algorithm}
+                  result={result}
+                  insight={insight}
+                />
               );
             })}
           </div>
 
           <div className="panel" style={{ marginTop: 18 }}>
             <div className="panel-header">
-              <h3 className="panel-title">Full Execution Trace (click any row to jump)</h3>
-              <span className="muted">
-                Final totals shown at step {totalSteps}
-              </span>
+              <h3 className="panel-title">
+                <Layers size={16} color="#38bdf8" />
+                Step-by-Step Execution Ledger
+              </h3>
+              <span className="muted">Click any row to inspect that exact state</span>
             </div>
-            <div className="table-wrap">
+            <div className="table-wrap trace-scroll">
               <table>
                 <thead>
                   <tr>
-                    <th>Step</th>
-                    <th>Key</th>
-                    {results.map((r) => (
-                      <th key={r.algorithm}>{r.algorithm} Outcome &amp; State</th>
+                    <th style={{ width: 64 }}>Step</th>
+                    <th style={{ width: 72 }}>Key</th>
+                    {insightsByPolicy.map(({ result }) => (
+                      <th key={result.algorithm}>{result.algorithm} Decision &amp; Cache Order</th>
                     ))}
                   </tr>
                 </thead>
@@ -385,29 +374,40 @@ export function VisualizerTab() {
                         setStepIdx(idx);
                       }}
                     >
-                      <td className="mono">#{idx + 1}</td>
+                      <td className="mono muted">#{idx + 1}</td>
                       <td className="mono" style={{ fontWeight: 700 }}>
                         {results[0].steps[idx].key}
                       </td>
-                      {results.map((r) => {
-                        const s = r.steps[idx];
+                      {insightsByPolicy.map(({ result, insights }) => {
+                        const ins = insights[idx];
+                        const s = ins.step;
                         return (
-                          <td key={r.algorithm} className="mono">
-                            <span
-                              style={{
-                                color: s.hit ? "var(--hit)" : "var(--miss)",
-                                fontWeight: 700,
-                                marginRight: 8,
-                              }}
-                            >
-                              {s.hit ? "HIT " : "MISS"}
-                            </span>
-                            <span>[{s.state.join(", ")}]</span>
-                            {s.evictedKey && (
-                              <span style={{ color: "var(--evict)", marginLeft: 8 }}>
-                                (-{s.evictedKey})
+                          <td key={result.algorithm}>
+                            <div className="trace-cell">
+                              <span className={s.hit ? "badge-hit" : "badge-miss"}>
+                                {s.hit ? "HIT" : "MISS"}
                               </span>
-                            )}
+                              <div className="trace-chips">
+                                {s.state.length === 0 ? (
+                                  <span className="muted mono">empty</span>
+                                ) : (
+                                  s.state.map((k, kIdx) => (
+                                    <span
+                                      key={`${k}-${kIdx}`}
+                                      className={`mini-chip mono ${kIdx === 0 ? "mini-victim" : ""}`}
+                                    >
+                                      {k}
+                                      {result.algorithm === "LFU" && ins.keyMeta[k] && (
+                                        <span className="mini-freq">×{ins.keyMeta[k].freq}</span>
+                                      )}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                              {s.evictedKey && (
+                                <span className="badge-evict">-{s.evictedKey}</span>
+                              )}
+                            </div>
                           </td>
                         );
                       })}
@@ -419,6 +419,214 @@ export function VisualizerTab() {
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+function PolicyVisualizerCard({
+  result,
+  insight,
+}: {
+  result: SimulateResult;
+  insight: StepInsight;
+}) {
+  const { step, actionLabel, reason, keyMeta, minFreq, lfuBuckets, hits, misses, evictions, hitRatio } =
+    insight;
+  const fillPct = result.capacity > 0 ? (step.state.length / result.capacity) * 100 : 0;
+
+  return (
+    <div className={`policy-card policy-card-${result.algorithm}`}>
+      <div className="policy-header">
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span className={`policy-badge policy-${result.algorithm}`}>
+              {result.algorithm}
+            </span>
+            <span className="action-tag">{actionLabel}</span>
+          </div>
+          <div className="muted" style={{ fontSize: "0.75rem", marginTop: 4 }}>
+            {POLICY_SUBTITLE[result.algorithm]}
+          </div>
+        </div>
+
+        <div className="cap-meter">
+          <div className="cap-meter-label mono">
+            <Database size={12} />
+            {step.state.length}/{result.capacity}
+          </div>
+          <div className="cap-bar-bg">
+            <div className="cap-bar-fill" style={{ width: `${fillPct}%` }} />
+          </div>
+        </div>
+      </div>
+
+      <div className="step-outcome">
+        <span className="op-pill mono">get("{step.key}")</span>
+        {step.hit ? (
+          <span className="badge-hit">HIT</span>
+        ) : (
+          <span className="badge-miss">MISS → put("{step.key}")</span>
+        )}
+        {step.evictedKey && (
+          <span className="badge-evict">
+            <LogOut size={12} /> Evicted "{step.evictedKey}"
+          </span>
+        )}
+      </div>
+
+      <div className="ds-stage">
+        {step.state.length === 0 ? (
+          <div className="ds-empty muted">Cache empty ({result.capacity === 0 ? "capacity 0" : "no entries"})</div>
+        ) : result.algorithm === "LFU" ? (
+          <div className="lfu-buckets">
+            {lfuBuckets.map((bucket, bIdx) => {
+              const isMin = bucket.freq === minFreq;
+              return (
+                <div
+                  key={bucket.freq}
+                  className={`lfu-bucket ${isMin ? "lfu-bucket-min" : ""}`}
+                >
+                  <div className="lfu-bucket-head">
+                    <span className="mono" style={{ fontWeight: 700, fontSize: "0.76rem" }}>
+                      Freq = {bucket.freq}
+                    </span>
+                    {isMin && <span className="minfreq-tag">minFreq</span>}
+                  </div>
+                  <div className="lfu-bucket-items">
+                    {bucket.keys.map((k, kIdx) => {
+                      const isVictim = bIdx === 0 && kIdx === 0;
+                      const isActive = k === step.key;
+                      const meta = keyMeta[k];
+                      return (
+                        <div
+                          key={`${k}-${kIdx}`}
+                          className={`ds-node ${isVictim ? "ds-victim" : ""} ${
+                            isActive ? "ds-active" : ""
+                          }`}
+                        >
+                          <div className="ds-node-top">
+                            <span className="ds-key mono">{k}</span>
+                            <span className="freq-pill mono">×{meta?.freq ?? bucket.freq}</span>
+                          </div>
+                          <div className="ds-node-meta">
+                            {isVictim ? (
+                              <span className="victim-lbl">NEXT VICTIM</span>
+                            ) : (
+                              <span>@{meta?.lastUsedAt ?? step.step}</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div>
+            <div className="ds-endpoints">
+              <span className="endpoint-lbl">
+                {result.algorithm === "FIFO" ? "HEAD · Oldest (Evict Next)" : "HEAD · LRU (Evict Next)"}
+              </span>
+              <span className="endpoint-lbl">
+                {result.algorithm === "FIFO" ? "TAIL · Newest" : "TAIL · MRU (Most Recent)"}
+              </span>
+            </div>
+            <div className="ds-chain">
+              {step.state.map((k, idx) => {
+                const isVictim = idx === 0;
+                const isActive = k === step.key;
+                const meta = keyMeta[k];
+                return (
+                  <div key={`${k}-${idx}`} className="ds-chain-item">
+                    <div
+                      className={`ds-node ${isVictim ? "ds-victim" : ""} ${
+                        isActive ? "ds-active" : ""
+                      }`}
+                    >
+                      <div className="ds-node-top">
+                        <span className="ds-key mono">{k}</span>
+                        <span className="slot-idx mono">#{idx + 1}</span>
+                      </div>
+                      <div className="ds-node-meta">
+                        {isVictim ? (
+                          <span className="victim-lbl">VICTIM</span>
+                        ) : result.algorithm === "FIFO" ? (
+                          <span>in @{meta?.insertedAt ?? step.step}</span>
+                        ) : (
+                          <span>used @{meta?.lastUsedAt ?? step.step}</span>
+                        )}
+                      </div>
+                    </div>
+                    {idx < step.state.length - 1 && (
+                      <span className="ds-link" aria-hidden="true">
+                        {result.algorithm === "LRU" ? (
+                          <ArrowLeftRight size={14} />
+                        ) : (
+                          <ArrowRight size={14} />
+                        )}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="reason-box">{reason}</div>
+
+      <div className="hitbar-wrap">
+        <div className="hitbar-head">
+          <span className="muted" style={{ fontSize: "0.76rem" }}>
+            Cumulative Hit Ratio
+          </span>
+          <span className="mono" style={{ fontWeight: 700, fontSize: "0.85rem" }}>
+            {(hitRatio * 100).toFixed(1)}%
+          </span>
+        </div>
+        <div className="hitbar-bg">
+          <div
+            className="hitbar-fill"
+            style={{
+              width: `${hitRatio * 100}%`,
+              background:
+                result.algorithm === "FIFO"
+                  ? "var(--fifo)"
+                  : result.algorithm === "LRU"
+                    ? "var(--lru)"
+                    : "var(--lfu)",
+            }}
+          />
+        </div>
+      </div>
+
+      <div className="stats-mini">
+        <div className="stat-box">
+          <div className="val" style={{ color: "var(--hit)" }}>
+            {hits}
+          </div>
+          <div className="lbl">Hits</div>
+        </div>
+        <div className="stat-box">
+          <div className="val" style={{ color: "var(--miss)" }}>
+            {misses}
+          </div>
+          <div className="lbl">Misses</div>
+        </div>
+        <div className="stat-box">
+          <div className="val" style={{ color: "var(--evict)" }}>
+            {evictions}
+          </div>
+          <div className="lbl">Evictions</div>
+        </div>
+        <div className="stat-box">
+          <div className="val">{hits + misses}</div>
+          <div className="lbl">Requests</div>
+        </div>
+      </div>
     </div>
   );
 }

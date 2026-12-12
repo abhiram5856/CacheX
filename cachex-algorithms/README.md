@@ -23,7 +23,7 @@ cachex-algorithms/
     │   ├── simulation/                      # SimulationRunner, SimulationResult, WorkloadDemo
     │   ├── benchmarks/                      # BenchmarkRunner, CorrectnessVerifier, MemoryMeter, ReportWriter, BenchmarkMain
     │   └── cli/                             # Main, CommandHandler, Request (JSON over stdin/stdout)
-    └── test/java/com/cachex/                # 64 JUnit 5 tests (FifoTest, LruTest, LfuTest, ConsistencyTest, WorkloadTest, BenchmarkTest, CliTest)
+    └── test/java/com/cachex/                # 67 JUnit 5 tests (FifoTest, LruTest, LfuTest, ConsistencyTest, WorkloadTest, BenchmarkTest, CliTest)
 ```
 
 ## Policy Rules & Complexity
@@ -48,7 +48,7 @@ Requires **Java 17+** and **Maven 3.8+**.
 ```bash
 cd cachex-algorithms
 
-# Run all 64 JUnit 5 tests (includes differential oracle testing, invariants, CLI, benchmarks)
+# Run all 67 JUnit 5 tests (includes differential oracle testing, faculty traces, invariants, CLI, benchmarks)
 mvn test
 
 # Build shaded executable jar -> target/cachex.jar

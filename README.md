@@ -9,7 +9,7 @@ Cache eviction policy simulator, benchmarking engine, and full-stack visualizer 
   - Reproducible workload generators (`Uniform`, `Zipfian`, `RecencyBiased`, `Sequential`, `Custom`)
   - Step-by-step simulator and statistical benchmark harness (CSV/JSON reports)
   - Stdin/stdout JSON CLI (`target/cachex.jar`) — see [Integration Guide](cachex-algorithms/docs/INTEGRATION.md)
-  - 64 JUnit 5 tests (`mvn test`)
+  - 67 JUnit 5 tests (`mvn test`)
 
 - [`cachex-backend/`](cachex-backend/README.md) — **FastAPI HTTP Gateway**:
   - Async subprocess bridge (`asyncio.to_thread`) invoking `cachex.jar`

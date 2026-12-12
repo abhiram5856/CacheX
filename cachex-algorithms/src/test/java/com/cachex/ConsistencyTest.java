@@ -158,4 +158,55 @@ class ConsistencyTest {
             }
         }
     }
+
+    private static void assertTrace(
+            List<IntFunction<CachePolicy>> factories,
+            int capacity,
+            List<String> seq,
+            List<Boolean> expectedPattern,
+            List<String> expectedEvictions,
+            List<String> expectedFinalState) {
+        for (IntFunction<CachePolicy> factory : factories) {
+            CachePolicy c = factory.apply(capacity);
+            List<Boolean> hits = new java.util.ArrayList<>();
+            List<String> evictions = new java.util.ArrayList<>();
+            for (String key : seq) {
+                hits.add(access(c, key));
+                if (c.getLastEvictedKey() != null) evictions.add(c.getLastEvictedKey());
+            }
+            assertEquals(expectedPattern, hits, c.name());
+            assertEquals(expectedEvictions, evictions, c.name());
+            assertEquals(expectedFinalState, c.getCacheState(), c.name());
+        }
+    }
+
+    // 7. Faculty Example 1 (FIFO vs LRU Divergence): cap=2, [A, B, A, C]
+    @Test void facultyExample1FifoVsLruDivergence() {
+        List<String> seq = List.of("A", "B", "A", "C");
+        List<Boolean> pattern = List.of(false, false, true, false); // [miss, miss, hit, miss]
+        assertTrace(List.of(FifoReference::new, FifoOptimized::new), 2, seq,
+                pattern, List.of("A"), List.of("B", "C"));
+        assertTrace(List.of(LruReference::new, LruOptimized::new), 2, seq,
+                pattern, List.of("B"), List.of("A", "C"));
+    }
+
+    // 8. Faculty Example 2 (LRU vs LFU Divergence): cap=2, [A, A, A, B, C, D]
+    @Test void facultyExample2LruVsLfuDivergence() {
+        List<String> seq = List.of("A", "A", "A", "B", "C", "D");
+        List<Boolean> pattern = List.of(false, true, true, false, false, false);
+        assertTrace(List.of(LruReference::new, LruOptimized::new), 2, seq,
+                pattern, List.of("A", "B"), List.of("C", "D"));
+        assertTrace(List.of(LfuReference::new, LfuOptimized::new), 2, seq,
+                pattern, List.of("B", "C"), List.of("D", "A"));
+    }
+
+    // 9. Faculty Exercise Trace: cap=2, [X, Y, X, Z, X, W]
+    @Test void facultyExerciseTrace() {
+        List<String> seq = List.of("X", "Y", "X", "Z", "X", "W");
+        List<Boolean> pattern = List.of(false, false, true, false, true, false);
+        assertTrace(List.of(LruReference::new, LruOptimized::new), 2, seq,
+                pattern, List.of("Y", "Z"), List.of("X", "W"));
+        assertTrace(List.of(LfuReference::new, LfuOptimized::new), 2, seq,
+                pattern, List.of("Y", "Z"), List.of("W", "X"));
+    }
 }

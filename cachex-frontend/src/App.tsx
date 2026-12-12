@@ -34,7 +34,7 @@ export function App() {
           </div>
           <div>
             <h1>CacheX</h1>
-            <p>FIFO · LRU · LFU Eviction Policy Visualizer &amp; Benchmark Lab</p>
+            <p>E-Commerce Product Query Cache · FIFO, LRU &amp; LFU Analyzer &amp; Benchmark Lab</p>
           </div>
         </div>
 

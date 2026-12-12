@@ -16,11 +16,49 @@ import { comparePolicies, simulatePolicy } from "../api";
 import type { Algorithm, Implementation, SimulateResult } from "../types";
 import { buildStepInsights, type StepInsight } from "../utils/traceAnalytics";
 
-const PRESETS: { label: string; cap: number; seq: string }[] = [
-  { label: "FIFO vs LRU Divergence", cap: 3, seq: "A, B, C, A, A, D, B" },
-  { label: "Phase 3 Dry Run", cap: 3, seq: "A, B, C, A, D, B" },
-  { label: "LFU Frequency Pinning", cap: 3, seq: "A, A, A, B, C, D, B, E, A" },
-  { label: "Scan Thrashing (Cap 2)", cap: 2, seq: "P1, P2, P3, P1, P2, P3, P1, P2, P3" },
+interface PresetExample {
+  label: string;
+  cap: number;
+  seq: string;
+  takeaway: string;
+}
+
+const PRESETS: PresetExample[] = [
+  {
+    label: "Faculty Ex 1: FIFO vs LRU (cap 2)",
+    cap: 2,
+    seq: "A, B, A, C",
+    takeaway:
+      "Same [miss, miss, hit, miss] pattern, different eviction on step 4: FIFO discards oldest-inserted A despite its hit; LRU protects A and evicts B.",
+  },
+  {
+    label: "Faculty Ex 2: LRU vs LFU (cap 2)",
+    cap: 2,
+    seq: "A, A, A, B, C, D",
+    takeaway:
+      "LRU evicts A on step 5 once B becomes newer (evicts A, B); LFU keeps high-frequency A (×3) throughout and evicts B, then C.",
+  },
+  {
+    label: "Faculty Exercise: X,Y,X,Z,X,W (cap 2)",
+    cap: 2,
+    seq: "X, Y, X, Z, X, W",
+    takeaway:
+      "Both LRU and LFU hit on steps 3 & 5 and evict Y, then Z. Key X survives throughout—by recency refresh in LRU and frequency count (×3) in LFU.",
+  },
+  {
+    label: "E-Commerce Flash Sale (SKU Cache)",
+    cap: 3,
+    seq: "SKU-PHONE, SKU-PHONE, SKU-PHONE, SKU-CASE, SKU-CABLE, SKU-CHARGER, SKU-CABLE, SKU-EARBUDS, SKU-CHARGER",
+    takeaway:
+      "Flipkart/Amazon catalog query cache: LFU pins stale flash-sale SKU-PHONE (×3) while LRU adapts to the active accessory session (SKU-CABLE, SKU-CHARGER).",
+  },
+  {
+    label: "Catalog Crawl Thrashing (Cap 3)",
+    cap: 3,
+    seq: "SKU-101, SKU-102, SKU-103, SKU-104, SKU-101, SKU-102, SKU-103, SKU-104",
+    takeaway:
+      "Sequential scan larger than cache capacity (4 SKUs > 3 slots) evicts every item before reuse—producing 0% hits across FIFO, LRU, and LFU.",
+  },
 ];
 
 const POLICY_SUBTITLE: Record<Algorithm, string> = {
@@ -40,8 +78,9 @@ export function VisualizerTab() {
   const [mode, setMode] = useState<"compare" | "single">("compare");
   const [algorithm, setAlgorithm] = useState<Algorithm>("LRU");
   const [implementation, setImplementation] = useState<Implementation>("optimized");
-  const [capacity, setCapacity] = useState<number>(3);
-  const [rawRequests, setRawRequests] = useState<string>("A, B, C, A, A, D, B");
+  const [capacity, setCapacity] = useState<number>(2);
+  const [rawRequests, setRawRequests] = useState<string>("A, B, A, C");
+  const [activeTakeaway, setActiveTakeaway] = useState<string>(PRESETS[0].takeaway);
 
   const [results, setResults] = useState<SimulateResult[]>([]);
   const [stepIdx, setStepIdx] = useState<number>(0);
@@ -208,14 +247,17 @@ export function VisualizerTab() {
             type="text"
             className="mono"
             value={rawRequests}
-            onChange={(e) => setRawRequests(e.target.value)}
-            placeholder="A, B, C, A, A, D, B"
+            onChange={(e) => {
+              setRawRequests(e.target.value);
+              setActiveTakeaway("");
+            }}
+            placeholder="A, B, A, C"
           />
         </div>
 
         <div className="chip-row">
           <span className="muted" style={{ alignSelf: "center", fontSize: "0.78rem" }}>
-            Presets:
+            Examples:
           </span>
           {PRESETS.map((p) => (
             <button
@@ -225,6 +267,7 @@ export function VisualizerTab() {
               onClick={() => {
                 setCapacity(p.cap);
                 setRawRequests(p.seq);
+                setActiveTakeaway(p.takeaway);
                 void runSimulation(mode, algorithm, implementation, p.cap, p.seq);
               }}
             >
@@ -232,6 +275,12 @@ export function VisualizerTab() {
             </button>
           ))}
         </div>
+
+        {activeTakeaway && (
+          <div className="reason-box" style={{ marginTop: 12, borderLeftColor: "var(--accent)" }}>
+            <strong style={{ color: "var(--accent)" }}>Scenario Note:</strong> {activeTakeaway}
+          </div>
+        )}
       </div>
 
       {error && <div className="error-banner">{error}</div>}

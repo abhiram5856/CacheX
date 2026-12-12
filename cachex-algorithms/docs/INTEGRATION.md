@@ -1,5 +1,7 @@
 # CacheX Engine Integration Guide (CLI + JSON)
 
+> **Full Team Implementation Guide**: See [../../docs/TEAM_BACKEND_AND_FRONTEND_GUIDE.md](../../docs/TEAM_BACKEND_AND_FRONTEND_GUIDE.md) for the complete Role B (FastAPI) and Role C (React) specification, faculty requirements checklist, Docker deployment instructions, and frontend visualization rules.
+
 The Java algorithm & benchmark engine (`cachex-algorithms/target/cachex.jar`) communicates over **stdin/stdout** using JSON, making it easy for the Python/FastAPI backend to call via `subprocess`.
 
 ## 1. Build the JAR

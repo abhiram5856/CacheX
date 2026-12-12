@@ -176,3 +176,11 @@ Environment: OpenJDK 25.0.1 (64-bit Server VM), Windows 11 amd64, 12 CPU cores, 
 
 Hit-ratio rankings are invariant across seeds.
 
+### E4: Repeatability (`SMALL,MEDIUM`, `cap=100`, two back-to-back runs)
+
+Saved in `results/e4-run1/` and `results/e4-run2/`:
+- **Hit ratios**: 100% identical across both runs.
+- **Timing stability (`MEDIUM / Zipfian`)**: `LRU optimized` (`0.311 ms`, CV `20.2%` vs `0.290 ms`, CV `13.3%`) and `LFU optimized` (`0.803 ms`, CV `27.5%` vs `0.705 ms`, CV `18.4%`) agree well within their reported CVs.
+- **Noisy cases flagged**: Short `SMALL` sub-millisecond runs and `MEDIUM / RecencyBiased` in `e4-run1` (CV `45%–57%`) varied by more than single-run CV against `e4-run2`, demonstrating OS/CPU-frequency scaling noise on short micro-runs (why `LARGE` and `STRESS` plus forked JMH are included).
+
+

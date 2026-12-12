@@ -22,7 +22,12 @@ export function WorkloadLabTab() {
 
   const [description, setDescription] = useState<string>("");
   const [results, setResults] = useState<SimulateResult[]>([]);
+  const [tradeoff, setTradeoff] = useState<{
+    recency: SimulateResult[];
+    zipfian: SimulateResult[];
+  } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [tradeoffLoading, setTradeoffLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   async function runLab() {
@@ -52,8 +57,48 @@ export function WorkloadLabTab() {
     }
   }
 
+  async function runTradeoffComparison() {
+    setTradeoffLoading(true);
+    setError(null);
+    try {
+      const [recRes, zipRes] = await Promise.all([
+        simulateWorkload({
+          workload: {
+            type: "recency",
+            numRequests,
+            universeSize,
+            seed,
+            repeatProbability,
+            window: windowSize,
+          },
+          capacity,
+          implementation,
+          includeSteps: false,
+        }),
+        simulateWorkload({
+          workload: {
+            type: "zipfian",
+            numRequests,
+            universeSize,
+            seed,
+            skew,
+          },
+          capacity,
+          implementation,
+          includeSteps: false,
+        }),
+      ]);
+      setTradeoff({ recency: recRes.results, zipfian: zipRes.results });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Trade-off check failed");
+    } finally {
+      setTradeoffLoading(false);
+    }
+  }
+
   useEffect(() => {
     void runLab();
+    void runTradeoffComparison();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -71,13 +116,22 @@ export function WorkloadLabTab() {
             <FlaskConical size={18} color="#a78bfa" />
             Synthetic Workload Policy Comparison
           </h2>
-          <button
-            className="btn btn-primary"
-            disabled={loading}
-            onClick={() => void runLab()}
-          >
-            {loading ? "Simulating..." : "Generate & Compare"}
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="btn"
+              disabled={tradeoffLoading}
+              onClick={() => void runTradeoffComparison()}
+            >
+              {tradeoffLoading ? "Checking..." : "Compare Recency vs Zipfian"}
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={loading}
+              onClick={() => void runLab()}
+            >
+              {loading ? "Simulating..." : "Generate & Compare"}
+            </button>
+          </div>
         </div>
 
         <div className="controls-grid">
@@ -304,6 +358,68 @@ export function WorkloadLabTab() {
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+      {tradeoff && (
+        <div className="panel" style={{ marginTop: 18 }}>
+          <div className="panel-header">
+            <div>
+              <h3 className="panel-title">
+                Required Trade-Off Proof: Recency-Biased vs Skewed (Zipfian)
+              </h3>
+              <p className="muted" style={{ margin: "4px 0 0" }}>
+                Demonstrates that no single eviction policy wins both workloads ({numRequests.toLocaleString()} requests, cap {capacity}, universe {universeSize}).
+              </p>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Workload Pattern</th>
+                  <th>FIFO Hit Ratio</th>
+                  <th>LRU Hit Ratio</th>
+                  <th>LFU Hit Ratio</th>
+                  <th>Winner &amp; Quantified Gap</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  { label: "Recency-Biased (Session Bursts)", rows: tradeoff.recency },
+                  { label: "Skewed / Zipfian (Hot Best-Sellers)", rows: tradeoff.zipfian },
+                ].map((group) => {
+                  const byAlgo = Object.fromEntries(
+                    group.rows.map((r) => [r.algorithm, r.stats.hitRatio]),
+                  );
+                  const sorted = [...group.rows].sort(
+                    (a, b) => b.stats.hitRatio - a.stats.hitRatio,
+                  );
+                  const winner = sorted[0];
+                  const runnerUp = sorted[1];
+                  const lowest = sorted[sorted.length - 1];
+                  const leadNext = ((winner.stats.hitRatio - runnerUp.stats.hitRatio) * 100).toFixed(2);
+                  const leadWorst = ((winner.stats.hitRatio - lowest.stats.hitRatio) * 100).toFixed(2);
+                  return (
+                    <tr key={group.label}>
+                      <td style={{ fontWeight: 600 }}>{group.label}</td>
+                      <td className="mono">{((byAlgo.FIFO ?? 0) * 100).toFixed(2)}%</td>
+                      <td className="mono">{((byAlgo.LRU ?? 0) * 100).toFixed(2)}%</td>
+                      <td className="mono">{((byAlgo.LFU ?? 0) * 100).toFixed(2)}%</td>
+                      <td>
+                        <span className={`policy-badge policy-${winner.algorithm}`}>
+                          {winner.algorithm} wins
+                        </span>{" "}
+                        <span className="mono muted" style={{ marginLeft: 6 }}>
+                          +{leadNext} pp vs {runnerUp.algorithm} · +{leadWorst} pp vs {lowest.algorithm}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

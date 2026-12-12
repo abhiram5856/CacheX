@@ -8,6 +8,7 @@ const SAVED_SUITES: { id: string; label: string; defaultDataset: DatasetName }[]
   { id: "e2-cap10", label: "E2: Small Capacity (cap 10, MEDIUM–LARGE)", defaultDataset: "LARGE" },
   { id: "e2-cap500", label: "E2: Large Capacity (cap 500, MEDIUM–LARGE)", defaultDataset: "LARGE" },
   { id: "e3-memory", label: "E3: Memory Profile (cap 5000, MEDIUM)", defaultDataset: "MEDIUM" },
+  { id: "e4-run2", label: "E4: Repeatability Run 2 (cap 100, SMALL–MEDIUM)", defaultDataset: "MEDIUM" },
   { id: "e5-seed7", label: "E5: Seed Sensitivity (seed 7, MEDIUM)", defaultDataset: "MEDIUM" },
 ];
 

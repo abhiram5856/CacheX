@@ -1,0 +1,8 @@
+.git
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/node_modules
+cachex-frontend
+cachex-jmh
+cachex-algorithms/target

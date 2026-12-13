@@ -4,7 +4,9 @@ Protocol: one JSON object on stdin -> one JSON object on stdout.
 Exit codes: 0 ok, 1 bad request (validation), 2 internal engine error.
 """
 import asyncio
+import functools
 import json
+import re
 import shutil
 import subprocess
 
@@ -26,6 +28,33 @@ def jar_present() -> bool:
 
 def java_found() -> bool:
     return shutil.which(config.JAVA_BIN) is not None
+
+
+def parse_java_major(text: str) -> int | None:
+    """Extract the major version from `java -version` output.
+
+    Handles 'version "21.0.8"' -> 21 and the legacy 'version "1.8.0_341"' -> 8.
+    """
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
+    if not m:
+        return None
+    major = int(m.group(1))
+    return int(m.group(2)) if major == 1 and m.group(2) else major
+
+
+@functools.lru_cache(maxsize=1)
+def java_major_version() -> int | None:
+    """Major version of the configured Java, or None if it cannot be determined.
+
+    Cached: /health is polled often and each call would otherwise start a JVM.
+    """
+    try:
+        proc = subprocess.run(
+            [config.JAVA_BIN, "-version"], capture_output=True, text=True, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_java_major(proc.stderr + proc.stdout)
 
 
 def call_engine_sync(request: dict, timeout: float | None = None) -> dict:

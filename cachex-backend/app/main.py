@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import config
-from .engine import CacheXError, call_engine, java_found, jar_present
+from .engine import CacheXError, call_engine, jar_present, java_found, java_major_version
 from .schemas import (
     BenchmarkRequest,
     CompareRequest,
@@ -62,7 +62,16 @@ async def validation_error_handler(_, exc: RequestValidationError):
 @app.get("/health")
 async def health():
     jar, java = jar_present(), java_found()
-    body = {"ok": jar and java, "jarPresent": jar, "javaFound": java}
+    version = java_major_version() if java else None
+    # The jar needs Java 17+. If the version cannot be parsed, do not fail the check.
+    java_ok = java and (version is None or version >= 17)
+    body = {
+        "ok": jar and java_ok,
+        "jarPresent": jar,
+        "javaFound": java,
+        "javaVersion": version,
+        "javaOk": java_ok,
+    }
     return JSONResponse(status_code=200 if body["ok"] else 503, content=body)
 
 

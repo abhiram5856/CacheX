@@ -27,6 +27,28 @@ def test_health(client):
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True and body["jarPresent"] is True and body["javaFound"] is True
+    assert body["javaOk"] is True and body["javaVersion"] >= 17
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('openjdk version "21.0.8" 2025-07-15', 21),
+    ('java version "25.0.1" 2025-10-21 LTS', 25),
+    ('java version "17"', 17),
+    ('java version "1.8.0_341"', 8),
+    ('Picked up JAVA_TOOL_OPTIONS: -Xmx192m\nopenjdk version "17.0.9" 2023-10-17', 17),
+    ("something unexpected", None),
+])
+def test_parse_java_major(text, expected):
+    assert engine.parse_java_major(text) == expected
+
+
+def test_health_fails_on_old_java(client, monkeypatch):
+    import app.main as main
+    monkeypatch.setattr(main, "java_major_version", lambda: 8)
+    r = client.get("/health")
+    assert r.status_code == 503
+    body = r.json()
+    assert body["ok"] is False and body["javaOk"] is False and body["javaVersion"] == 8
 
 
 # ---------- faculty examples ----------

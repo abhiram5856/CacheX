@@ -3,6 +3,7 @@ package com.cachex.reference;
 import com.cachex.algorithms.BaseCache;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 
@@ -15,7 +16,7 @@ public class LfuReference extends BaseCache {
         Entry(String key, Integer value) { this.key = key; this.value = value; }
     }
 
-    private final List<Entry> entries = new ArrayList<>();
+    private final LinkedList<Entry> entries = new LinkedList<>();
     private long clock = 0;
 
     public LfuReference(int capacity) { super("LFU", capacity); }
@@ -51,7 +52,7 @@ public class LfuReference extends BaseCache {
         }
         if (capacity == 0) return;
         if (entries.size() == capacity) {
-            Entry victim = entries.get(0);    // scan for lowest freq, then oldest use
+            Entry victim = entries.getFirst(); // scan for lowest freq, then oldest use
             for (Entry c : entries) {
                 if (c.freq < victim.freq
                         || (c.freq == victim.freq && c.lastUsed < victim.lastUsed)) {
@@ -64,7 +65,7 @@ public class LfuReference extends BaseCache {
         }
         Entry fresh = new Entry(key, value);
         fresh.lastUsed = ++clock;
-        entries.add(fresh);
+        entries.addLast(fresh);
     }
 
     @Override public void reset() { entries.clear(); clock = 0; resetCounters(); }

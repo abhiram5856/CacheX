@@ -2,6 +2,8 @@ package com.cachex.reference;
 
 import com.cachex.algorithms.BaseCache;
 import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 
@@ -12,7 +14,7 @@ public class LruReference extends BaseCache {
         Entry(String key, Integer value) { this.key = key; this.value = value; }
     }
 
-    private final List<Entry> entries = new ArrayList<>(); // index 0 = least recently used
+    private final LinkedList<Entry> entries = new LinkedList<>(); // head = least recently used
 
     public LruReference(int capacity) { super("LRU", capacity); }
 
@@ -20,11 +22,11 @@ public class LruReference extends BaseCache {
     public Integer get(String key) {
         Objects.requireNonNull(key, "key must not be null");
         lastEvictedKey = null;
-        for (int i = 0; i < entries.size(); i++) {      // O(n) scan
-            Entry e = entries.get(i);
+        for (Iterator<Entry> it = entries.iterator(); it.hasNext(); ) { // O(n) scan
+            Entry e = it.next();
             if (e.key.equals(key)) {
-                entries.remove(i);                      // O(n) shift
-                entries.add(e);                         // now most recently used
+                it.remove();                            // O(1) at iterator position
+                entries.addLast(e);                     // now most recently used
                 hits++;
                 return e.value;
             }
@@ -38,21 +40,21 @@ public class LruReference extends BaseCache {
         Objects.requireNonNull(key, "key must not be null");
         Objects.requireNonNull(value, "value must not be null");
         lastEvictedKey = null;
-        for (int i = 0; i < entries.size(); i++) {
-            Entry e = entries.get(i);
+        for (Iterator<Entry> it = entries.iterator(); it.hasNext(); ) {
+            Entry e = it.next();
             if (e.key.equals(key)) {                    // update counts as a use
                 e.value = value;
-                entries.remove(i);
-                entries.add(e);
+                it.remove();
+                entries.addLast(e);
                 return;
             }
         }
         if (capacity == 0) return;
         if (entries.size() == capacity) {
-            lastEvictedKey = entries.remove(0).key;     // least recently used
+            lastEvictedKey = entries.removeFirst().key; // least recently used
             evictions++;
         }
-        entries.add(new Entry(key, value));
+        entries.addLast(new Entry(key, value));
     }
 
     @Override public void reset() { entries.clear(); resetCounters(); }

@@ -2,6 +2,7 @@ package com.cachex.reference;
 
 import com.cachex.algorithms.BaseCache;
 import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 
@@ -12,7 +13,7 @@ public class FifoReference extends BaseCache {
         Entry(String key, Integer value) { this.key = key; this.value = value; }
     }
 
-    private final List<Entry> entries = new ArrayList<>(); // index 0 = oldest
+    private final LinkedList<Entry> entries = new LinkedList<>(); // head = oldest
 
     public FifoReference(int capacity) { super("FIFO", capacity); }
 
@@ -37,10 +38,10 @@ public class FifoReference extends BaseCache {
         }
         if (capacity == 0) return;                // nothing can be stored
         if (entries.size() == capacity) {
-            lastEvictedKey = entries.remove(0).key; // O(n) shift
+            lastEvictedKey = entries.removeFirst().key;
             evictions++;
         }
-        entries.add(new Entry(key, value));
+        entries.addLast(new Entry(key, value));
     }
 
     @Override public void reset() { entries.clear(); resetCounters(); }

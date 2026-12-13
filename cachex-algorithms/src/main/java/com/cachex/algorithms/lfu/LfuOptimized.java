@@ -1,17 +1,13 @@
 package com.cachex.algorithms.lfu;
 
 import com.cachex.algorithms.BaseCache;
+import com.cachex.algorithms.lru.DoublyLinkedList;
+import com.cachex.algorithms.lru.DoublyLinkedList.Node;
 import java.util.*;
 
 public class LfuOptimized extends BaseCache {
-    private static class Entry {
-        Integer value;
-        int freq = 1;
-        Entry(Integer value) { this.value = value; }
-    }
-
-    private final Map<String, Entry> map = new HashMap<>();
-    private final Map<Integer, LinkedHashSet<String>> buckets = new HashMap<>();
+    private final Map<String, Node> map = new HashMap<>();
+    private final Map<Integer, DoublyLinkedList> buckets = new HashMap<>();
     private int minFreq = 0;
 
     public LfuOptimized(int capacity) { super("LFU", capacity); }
@@ -20,11 +16,11 @@ public class LfuOptimized extends BaseCache {
     public Integer get(String key) {
         Objects.requireNonNull(key, "key must not be null");
         lastEvictedKey = null;
-        Entry e = map.get(key);
-        if (e == null) { misses++; return null; }
+        Node n = map.get(key);
+        if (n == null) { misses++; return null; }
         hits++;
-        touch(key, e);
-        return e.value;
+        touch(n);
+        return n.value;
     }
 
     @Override
@@ -32,38 +28,38 @@ public class LfuOptimized extends BaseCache {
         Objects.requireNonNull(key, "key must not be null");
         Objects.requireNonNull(value, "value must not be null");
         lastEvictedKey = null;
-        Entry e = map.get(key);
-        if (e != null) {                      // update counts as a use
-            e.value = value;
-            touch(key, e);
+        Node n = map.get(key);
+        if (n != null) {                      // update counts as a use
+            n.value = value;
+            touch(n);
             return;
         }
         if (capacity == 0) return;
         if (map.size() == capacity) evict();
-        map.put(key, new Entry(value));
-        buckets.computeIfAbsent(1, f -> new LinkedHashSet<>()).add(key);
+        Node fresh = new Node(key, value);
+        map.put(key, fresh);
+        buckets.computeIfAbsent(1, f -> new DoublyLinkedList()).addLast(fresh);
         minFreq = 1;                          // a new key always has the lowest freq
     }
 
-    // move key from bucket f to bucket f+1
-    private void touch(String key, Entry e) {
-        LinkedHashSet<String> old = buckets.get(e.freq);
-        old.remove(key);
+    // move node from bucket f to bucket f+1 in O(1) without allocating a new node
+    private void touch(Node n) {
+        DoublyLinkedList old = buckets.get(n.freq);
+        old.remove(n);
         if (old.isEmpty()) {
-            buckets.remove(e.freq);
-            if (minFreq == e.freq) minFreq++; // our key now lives in freq+1
+            buckets.remove(n.freq);
+            if (minFreq == n.freq) minFreq++; // our node now lives in freq+1
         }
-        e.freq++;
-        buckets.computeIfAbsent(e.freq, f -> new LinkedHashSet<>()).add(key);
+        n.freq++;
+        buckets.computeIfAbsent(n.freq, f -> new DoublyLinkedList()).addLast(n);
     }
 
     private void evict() {
-        LinkedHashSet<String> bucket = buckets.get(minFreq);
-        String victim = bucket.iterator().next();   // oldest in the lowest bucket
-        bucket.remove(victim);
+        DoublyLinkedList bucket = buckets.get(minFreq);
+        Node victim = bucket.removeFirst();   // oldest in the lowest bucket (LRU tie-break)
         if (bucket.isEmpty()) buckets.remove(minFreq);
-        map.remove(victim);
-        lastEvictedKey = victim;
+        map.remove(victim.key);
+        lastEvictedKey = victim.key;
         evictions++;
     }
 
@@ -75,7 +71,7 @@ public class LfuOptimized extends BaseCache {
         List<Integer> freqs = new ArrayList<>(buckets.keySet());
         Collections.sort(freqs);
         List<String> keys = new ArrayList<>();
-        for (int f : freqs) keys.addAll(buckets.get(f));
+        for (int f : freqs) keys.addAll(buckets.get(f).keys());
         return keys;                                   // next victim first
     }
 }

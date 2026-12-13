@@ -7,7 +7,7 @@
 ## Documentation Index
 
 - **[Team Guide (Backend & Frontend Integration)](docs/TEAM_BACKEND_AND_FRONTEND_GUIDE.md)** — Exact instructions for Role B (FastAPI) & Role C (React) so the UI/API satisfy both faculty requirements and the Java CLI contract (including `Dockerfile` guidance).
-- **[Algorithms & Benchmarking Deep-Dive](cachex-algorithms/docs/ALGORITHMS_EXPLAINED.md)** — Internal data structures, complexity proofs, step-by-step faculty traces (`A,B,A,C`, `A,A,A,B,C,D`, `X,Y,X,Z,X,W`), and viva Q&A.
+- **[Algorithms & Benchmarking Deep-Dive](cachex-algorithms/docs/ALGORITHMS_EXPLAINED.md)** — Internal linked-list data structures, complexity proofs, step-by-step faculty traces (`A,B,A,C`, `A,A,A,B,C,D`, `X,Y,X,Z,X,W`), and viva Q&A.
 - **[CLI + JSON Contract](cachex-algorithms/docs/INTEGRATION.md)** — Stdin/stdout request & response specification and Python `subprocess` bridge.
 - **[Algorithm Module Reference](cachex-algorithms/README.md)** — Full `E1`–`E5` benchmark tables and build commands.
 - **[JMH Cross-Check Module](cachex-jmh/README.md)** — Forked OpenJDK JMH 1.37 `-prof gc` results.
@@ -32,8 +32,8 @@ CacheX/
 │       ├── main/java/com/cachex/
 │       │   ├── interfaces/CachePolicy.java
 │       │   ├── model/                       # CacheStats, StepRecord
-│       │   ├── reference/                   # O(n) correctness oracles (FIFO, LRU, LFU)
-│       │   ├── algorithms/                  # O(1) avg implementations + DoublyLinkedList
+│       │   ├── reference/                   # O(n) LinkedList baselines (FIFO, LRU, LFU)
+│       │   ├── algorithms/                  # O(1) avg HashMap + LinkedList/DoublyLinkedList
 │       │   ├── workloads/                   # Uniform, Zipfian, RecencyBiased, Sequential, Custom
 │       │   ├── simulation/                  # SimulationRunner, SimulationResult, WorkloadDemo
 │       │   ├── benchmarks/                  # BenchmarkRunner, CorrectnessVerifier, MemoryMeter, ReportWriter
@@ -50,18 +50,18 @@ CacheX/
 
 ## Policy Summary, Complexity & Trade-Offs
 
-All policies implement cache-aside access (`get` checks cache & counts hits/misses; `put` inserts/updates on miss and tracks evictions):
+All policies implement cache-aside access (`get` checks cache & counts hits/misses; `put` inserts/updates on miss and tracks evictions) and use **linked lists consistently across every implementation**:
 
 | Policy | Reference (`get` / `put`) | Optimized (`get` / `put`) | Optimized Data Structures | Space |
 |---|---|---|---|---|
-| **FIFO** (baseline) | $O(n)$ / $O(n)$ | $O(1)$ avg / $O(1)$ avg | `HashMap` + `ArrayDeque` | $O(\text{capacity})$ |
-| **LRU** | $O(n)$ / $O(n)$ | $O(1)$ avg / $O(1)$ avg | `HashMap<String, Node>` + custom sentinel `DoublyLinkedList` | $O(\text{capacity})$ |
-| **LFU** | $O(n)$ / $O(n)$ | $O(1)$ avg / $O(1)$ avg | `HashMap<String, Entry>` + `Map<Integer, LinkedHashSet>` + `minFreq` | $O(\text{capacity})$ |
+| **FIFO** (baseline) | $O(n)$ / $O(n)$ (`LinkedList`) | $O(1)$ avg / $O(1)$ avg | `HashMap` + `java.util.LinkedList` (`Deque`) | $O(\text{capacity})$ |
+| **LRU** | $O(n)$ / $O(n)$ (`LinkedList`) | $O(1)$ avg / $O(1)$ avg | `HashMap<String, Node>` + custom sentinel `DoublyLinkedList` | $O(\text{capacity})$ |
+| **LFU** | $O(n)$ / $O(n)$ (`LinkedList`) | $O(1)$ avg / $O(1)$ avg | `HashMap<String, Node>` + `Map<Integer, DoublyLinkedList>` + `minFreq` | $O(\text{capacity})$ |
 
 ### Key Trade-Offs Proved by Benchmarks
 1. **Hit Ratio (LRU vs LFU)**: No single policy wins every workload—LFU wins skewed Zipfian traffic (**64.40%** vs LRU **57.61%** on `STRESS`), while LRU dominates Recency-Biased bursts (**73.05%** vs LFU **28.37%**) where stale historical frequencies pollute LFU.
-2. **Algorithmic Speedup (`O(n)` → `O(1)`)**: Optimized policies run **2.6x–28.9x** faster at `capacity=100`, **6.3x–87.4x** faster at `capacity=500`, and **156.7x–791.3x** faster at `capacity=5000`.
-3. **Space-Time Trade-Off**: At `capacity=5000` (`Uniform`), optimized policies retain ~1.5x (FIFO), ~2.4x (LRU), and ~3.1x (LFU) heap compared to compact reference `ArrayList`s.
+2. **Algorithmic Speedup (`O(n)` → `O(1)`)**: Optimized policies run **5.0x–24.0x** faster on `STRESS` (`capacity=100`), **17.1x–97.3x** faster on `LARGE` (`capacity=500`), and **335.6x–736.0x** faster at `capacity=5000`.
+3. **Space-Time Trade-Off**: At `capacity=5000` (`Uniform`), optimized policies retain ~1.26x–1.47x heap compared to `LinkedList` reference baselines (`312.9 KB` FIFO, `353.0 KB` LRU, `353.7 KB` LFU vs `240.1–280.1 KB` reference).
 
 ---
 
@@ -71,11 +71,11 @@ Environment: OpenJDK 25.0.1 (64-bit Server VM), Windows 11 amd64, 12 CPU cores, 
 
 | Suite / Experiment | Policy | Ref Median | Opt Median | Speedup | Hit Ratio / Notes |
 |---|---|---:|---:|---:|---|
-| E1 `STRESS` (`500k`, `cap=100`, `RecencyBiased`) | FIFO / LRU / LFU | 338.4 / 343.5 / 392.1 ms | 21.6 / 26.8 / 72.4 ms | **15.6x / 12.8x / 5.4x** | LRU **73.05%** vs LFU **28.37%** (+44.68 pp) |
-| E1 `STRESS` (`500k`, `cap=100`, `Zipfian`) | FIFO / LRU / LFU | 402.7 / 548.6 / 185.0 ms | 25.9 / 27.9 / 71.5 ms | **15.5x / 19.7x / 2.6x** | LFU **64.40%** vs LRU **57.61%** (+6.79 pp) |
-| E2 `LARGE` (`100k`, `cap=500`, `Uniform`) | FIFO / LRU / LFU | 301.9 / 352.5 / 333.3 ms | 6.2 / 8.0 / 17.2 ms | **48.3x / 43.9x / 19.4x** | Crossover from cap 10 → 500 |
-| E3 `MEDIUM` (`10k`, `cap=5000`, `Uniform`) | FIFO / LRU / LFU | 251.0 / 306.6 / 284.3 ms | 0.62 / 1.02 / 1.82 ms | **403.7x / 301.3x / 156.7x** | Retained heap: 218 / 353 / 568 KB |
-| JMH `-prof gc` (`Zipfian`, `10k`, `cap=100`) | FIFO / LRU / LFU (opt) | 905.8 / 1138.1 / 509.5 ns/op | 43.3 / 49.9 / 135.0 ns/op | **20.9x / 22.8x / 3.8x** | `gc.alloc.rate.norm` matches `ThreadMXBean` within **0.01 B/op** |
+| E1 `STRESS` (`500k`, `cap=100`, `RecencyBiased`) | FIFO / LRU / LFU | 253.1 / 315.3 / 465.3 ms | 15.7 / 22.6 / 46.5 ms | **16.2x / 13.9x / 10.0x** | LRU **73.05%** vs LFU **28.37%** (+44.68 pp) |
+| E1 `STRESS` (`500k`, `cap=100`, `Zipfian`) | FIFO / LRU / LFU | 297.8 / 405.5 / 160.7 ms | 16.4 / 22.1 / 32.3 ms | **18.1x / 18.4x / 5.0x** | LFU **64.40%** vs LRU **57.61%** (+6.79 pp) |
+| E2 `LARGE` (`100k`, `cap=500`, `Uniform`) | FIFO / LRU / LFU | 227.7 / 451.9 / 591.1 ms | 5.6 / 6.3 / 10.3 ms | **40.4x / 71.4x / 57.3x** | Crossover from cap 10 → 500 |
+| E3 `MEDIUM` (`10k`, `cap=5000`, `Uniform`) | FIFO / LRU / LFU | 249.2 / 408.6 / 307.8 ms | 0.63 / 0.65 / 0.92 ms | **397.9x / 627.2x / 335.6x** | Retained heap: 313 / 353 / 354 KB |
+| JMH `-prof gc` (`Zipfian`, `10k`, `cap=100`) | FIFO / LRU / LFU (opt) | 719.7 / 855.2 / 590.5 ns/op | 39.4 / 40.2 / 73.9 ns/op | **18.3x / 21.3x / 8.0x** | `gc.alloc.rate.norm` matches `ThreadMXBean` within **0.01 B/op** |
 
 ---
 

@@ -5,7 +5,7 @@ import java.util.*;
 
 public class FifoOptimized extends BaseCache {
     private final Map<String, Integer> map = new HashMap<>();
-    private final ArrayDeque<String> queue = new ArrayDeque<>(); // front = oldest
+    private final Deque<String> queue = new LinkedList<>(); // front = oldest
 
     public FifoOptimized(int capacity) { super("FIFO", capacity); }
 

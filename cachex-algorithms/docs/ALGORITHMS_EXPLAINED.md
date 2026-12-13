@@ -30,23 +30,26 @@ public interface CachePolicy {
 
 ---
 
-## 2. The Three Policies: Reference $O(n)$ vs Optimized $O(1)$
+## 2. Linked-List-Everywhere Design: Reference $O(n)$ vs Optimized $O(1)$
+
+Every implementation across the project uses linked lists in its respective complexity tier:
+- **Reference baselines (`FifoReference`, `LruReference`, `LfuReference`)**: use `java.util.LinkedList<Entry>` with linear scanning ($O(n)$) as trusted correctness oracles.
+- **Optimized algorithms (`FifoOptimized`, `LruOptimized`, `LfuOptimized`)**: pair `HashMap` ($O(1)$ average lookup) with linked lists (`java.util.LinkedList` deque for FIFO; our custom sentinel `DoublyLinkedList` shared by LRU and LFU) for $O(1)$ ordering and eviction.
 
 ### A. FIFO (First-In, First-Out — Naive Baseline)
 - **Rule**: Evict the entry inserted earliest. **A cache hit does NOT refresh position.**
-- **Reference (`FifoReference`)**: `ArrayList<Entry>`. `get` scans linearly $O(n)$; eviction removes index `0` and shifts remaining elements $O(n)$.
+- **Reference (`FifoReference`)**: `LinkedList<Entry>`. `get` linearly scans $O(n)$; eviction removes via `entries.removeFirst()`.
 - **Optimized (`FifoOptimized`)**:
-  - `HashMap<String, Integer> map` for $O(1)$ average lookup by key.
-  - `ArrayDeque<String> queue` tracking insertion order (front = oldest, back = newest).
-  - Why two structures? `HashMap` cannot track insertion order with `pollFirst()`, and `ArrayDeque` cannot look up arbitrary keys in $O(1)$.
-  - Why `ArrayDeque` instead of `java.util.LinkedList`? Contiguous ring-buffer array avoids per-node object allocations and improves CPU cache locality.
+  - `Map<String, Integer> map = new HashMap<>()` for $O(1)$ average lookup by key.
+  - `Deque<String> queue = new LinkedList<>()` tracking insertion order (front = oldest, back = newest) using $O(1)$ `pollFirst()` and `addLast()`.
+  - Why two structures? `HashMap` cannot track insertion order with `pollFirst()`, and `LinkedList` cannot look up arbitrary keys in $O(1)$ without scanning.
 - **Complexity**: Reference $O(n)$ get / $O(n)$ put; Optimized **$O(1)$ avg get / $O(1)$ avg put**, $O(\text{capacity})$ space.
 
 ### B. LRU (Least Recently Used)
 - **Rule**: Evict the entry whose last access (`get` hit or `put` insert/update) is oldest.
-- **Reference (`LruReference`)**: `ArrayList<Entry>`. `get` scans $O(n)$, removes at index `i` ($O(n)$ shift), and appends to the end.
+- **Reference (`LruReference`)**: `LinkedList<Entry>`. Scans via `Iterator<Entry>` ($O(n)$), removes at iterator position, and appends to tail via `entries.addLast(e)`.
 - **Optimized (`LruOptimized` + `DoublyLinkedList`)**:
-  - `HashMap<String, Node> map` maps each key directly to its list node in $O(1)$ average time.
+  - `Map<String, Node> map = new HashMap<>()` maps each key directly to its list `Node` in $O(1)$ average time.
   - Custom `DoublyLinkedList` with **sentinel `head` and `tail` nodes**:
     ```text
     head ⇄ [LRU / Victim] ⇄ ... ⇄ [MRU / Newest] ⇄ tail
@@ -54,22 +57,22 @@ public interface CachePolicy {
   - **Why custom `DoublyLinkedList` instead of singly linked list or `java.util.LinkedList`?**
     - A singly linked list cannot unlink an arbitrary node `n` found via `HashMap` without scanning from `head` to locate `n.prev` ($O(n)$).
     - `java.util.LinkedList` hides its internal `Node` references, so `remove(Object)` performs an $O(n)$ linear scan.
-    - Our custom node stores `prev` and `next`, making `remove(n)` and `moveToLast(n)` exact $O(1)$ pointer updates.
+    - Our custom `DoublyLinkedList.Node` stores `prev` and `next`, making `remove(n)` and `moveToLast(n)` exact $O(1)$ pointer updates.
   - **Why dummy `head` and `tail` sentinels?** No node ever has a `null` neighbor, eliminating special-case branches for empty lists, single-element lists, or head/tail boundaries.
 - **Complexity**: Reference $O(n)$ get / $O(n)$ put; Optimized **$O(1)$ avg get / $O(1)$ avg put**, $O(\text{capacity})$ space.
 
 ### C. LFU (Least Frequently Used with LRU Tie-Breaking)
 - **Rule**: Evict the entry with the lowest access frequency. If multiple entries tie at the minimum frequency, evict the **least recently used** among them.
-- **Reference (`LfuReference`)**: `ArrayList<Entry>` storing `(key, value, freq, lastUsed)` with a logical `clock`. Eviction scans all entries to minimize `(freq, lastUsed)` in $O(n)$.
+- **Reference (`LfuReference`)**: `LinkedList<Entry>` storing `(key, value, freq, lastUsed)` with a logical `clock`. Eviction scans all entries to minimize `(freq, lastUsed)` in $O(n)$.
 - **Optimized (`LfuOptimized`)**:
-  - `Map<String, Entry> map`: key → `(value, freq)` in $O(1)$ avg.
-  - `Map<Integer, LinkedHashSet<String>> buckets`: maps frequency $f$ → ordered set of keys at frequency $f$ (oldest first, newest last via `LinkedHashSet`'s internal hash table + doubly linked list).
+  - `Map<String, Node> map = new HashMap<>()`: key → `DoublyLinkedList.Node(key, value, freq)` in $O(1)$ avg.
+  - `Map<Integer, DoublyLinkedList> buckets = new HashMap<>()`: maps frequency $f$ → custom sentinel `DoublyLinkedList` of nodes at frequency $f$ (oldest at head, newest at tail).
   - `int minFreq`: tracks the lowest non-empty frequency bucket so eviction never scans buckets.
-  - **How `touch(key, entry)` stays $O(1)$**:
-    1. Remove `key` from `buckets.get(f)` in $O(1)$.
-    2. If `buckets.get(f)` becomes empty, remove bucket `f`; if `minFreq == f`, increment `minFreq` (`minFreq++`) because the touched key just moved to `f + 1`.
-    3. Increment `entry.freq` and append `key` to `buckets[f + 1]` in $O(1)$.
-  - **Eviction**: Take `buckets.get(minFreq).iterator().next()` (oldest key in the minimum bucket → automatic LRU tie-breaking!), remove from bucket and `map`. On new insert, add to bucket `1` and set `minFreq = 1`.
+  - **How `touch(Node n)` stays $O(1)$ (and zero-allocation)**:
+    1. Unlink `n` from `buckets.get(n.freq)` in $O(1)$ using `old.remove(n)`.
+    2. If `old.isEmpty()`, remove bucket `n.freq`; if `minFreq == n.freq`, increment `minFreq++` because `n` just moved to `n.freq + 1`.
+    3. Increment `n.freq++` and append the **same `Node` object** to `buckets[n.freq]` via `addLast(n)` in $O(1)$—requiring zero heap allocations per cache hit.
+  - **Eviction**: Call `buckets.get(minFreq).removeFirst()` (oldest node in the minimum bucket → automatic LRU tie-breaking!), and remove `victim.key` from `map`. On fresh `put`, insert `new Node(key, value)` into bucket `1` and set `minFreq = 1`.
   - *Note*: `getCacheState()` sorts `buckets.keySet()` only for visualization/testing and is never called on the `get`/`put` hot path.
 - **Complexity**: Reference $O(n)$ get / $O(n)$ put; Optimized **$O(1)$ avg get / $O(1)$ avg put**, $O(\text{capacity})$ space.
 
@@ -131,7 +134,7 @@ All generators accept a deterministic `seed` and instantiate a fresh `new Random
 ## 5. Correctness Testing & Benchmark Methodology
 
 ### Verification (`67` JUnit 5 Tests)
-- **Differential Oracle Testing (`FifoTest`, `LruTest`, `LfuTest`, `ConsistencyTest`)**: Every optimized policy is checked step-by-step (`hit/miss`, `getLastEvictedKey()`, `getCacheState()`, final `CacheStats`) against its $O(n)$ reference implementation across random uniform, skewed, sequential, looping, and recent inputs over capacities `{0, 1, 2, 3, 5, 10, 25, 50}`.
+- **Differential Oracle Testing (`FifoTest`, `LruTest`, `LfuTest`, `ConsistencyTest`)**: Every optimized policy is checked step-by-step (`hit/miss`, `getLastEvictedKey()`, `getCacheState()`, final `CacheStats`) against its $O(n)$ `LinkedList` reference implementation across random uniform, skewed, sequential, looping, and recent inputs over capacities `{0, 1, 2, 3, 5, 10, 25, 50}`.
 - **Invariant Checks**: After every request, asserts `hits + misses == totalRequests`, `size <= capacity`, zero duplicate keys, evicted key absent from state, and `evictions == misses - size` (or `0` at capacity 0).
 - **Faculty & Edge Checks**: Explicit assertions for capacity `0`/`1`/`-1`, `reset()`, null rejection, `put()` not mutating request counters, and all 3 faculty sequences.
 
@@ -148,8 +151,8 @@ All generators accept a deterministic `seed` and instantiate a fresh `new Random
 1. **Walk through how your $O(1)$ LRU uses a HashMap and doubly linked list for `get`/`put`/eviction.**
    - `HashMap<String, Node>` resolves any key to its `Node` in $O(1)$ avg. On `get` hit (or `put` update), `DoublyLinkedList.moveToLast(node)` unlinks `node` using `node.prev` and `node.next` and inserts it before the `tail` sentinel in $O(1)$. On a miss when `map.size() == capacity`, `list.removeFirst()` unlinks `head.next` (the LRU node) in $O(1)$, and `map.remove(lru.key)` deletes it from the map before inserting the new node at `tail.prev`.
 2. **Explain how LFU tracks frequency in $O(1)$ without rescanning, and how ties are broken.**
-   - `map` holds `Entry(value, freq)` per key. `buckets` maps each active frequency `f` to a `LinkedHashSet<String>` preserving access order inside that frequency. `minFreq` stores the lowest non-empty frequency. On access, `key` moves from `buckets[f]` to `buckets[f+1]` (incrementing `minFreq` if `buckets[f]` becomes empty and `f == minFreq`). On eviction, `buckets[minFreq].iterator().next()` returns the oldest key in the lowest-frequency bucket—breaking frequency ties with **LRU**.
+   - `map` maps each key to its `DoublyLinkedList.Node` (which stores `value` and `freq`). `buckets` maps each active frequency `f` to a `DoublyLinkedList` maintaining insertion/access order inside that frequency. `minFreq` stores the lowest non-empty frequency. On access, `touch(node)` unlinks `node` from `buckets[f]` in $O(1)$ (removing `buckets[f]` and incrementing `minFreq` if `buckets[f]` became empty and `f == minFreq`) and moves the same `Node` object to `buckets[f+1]` with zero allocation. On eviction, `buckets.get(minFreq).removeFirst()` returns the oldest node in the lowest-frequency bucket—breaking frequency ties with **LRU**.
 3. **Describe a real workload where LFU underperforms LRU.**
    - **Cache pollution / shifting working sets**: Items heavily accessed during an earlier flash sale build high frequency counts (`freq = 500`), pinning them in cache even after user traffic shifts to new items. New items enter at `freq = 1` and immediately evict each other. In our `RecencyBiased` benchmark (`500k` requests, `cap=100`), LFU drops to **28.37%** hit ratio while LRU achieves **73.05%** (**44.68 pp** gap).
-4. **Why did `LfuOptimized` lose to `LfuReference` at `capacity = 10` (`0.8x–0.9x`) in E2?**
-   - Asymptotic $O(1)$ hides constant factors (`HashMap` hashing + `LinkedHashSet` node allocations). Scanning a 10-element `ArrayList` fits inside L1 CPU cache with minimal allocation overhead. Once capacity scales (`100` → `500` → `5000`), $O(n)$ linear scans degrade rapidly while $O(1)$ stays flat (`156.7x–791.3x` faster at `cap=5000`).
+4. **What is the trade-off of using `java.util.LinkedList` vs `ArrayDeque` in `FifoOptimized`, and `DoublyLinkedList` vs `LinkedHashSet` in `LfuOptimized`?**
+   - In `FifoOptimized`, `LinkedList` keeps $O(1)$ `pollFirst`/`addLast` while allocating one internal node wrapper per insertion (`27.2 B/op` vs `ArrayDeque`'s `15.6 B/op`). Conversely, replacing `LinkedHashSet` with our shared `DoublyLinkedList` in `LfuOptimized` lets `touch(node)` move existing `Node` objects in-place without allocating `LinkedHashMap.Entry` wrappers—cutting `LfuOptimized` Zipfian allocation from `197.4 B/op` down to **`111.2 B/op`** and nearly halving latency (`135.0 → 73.9 ns/op`).

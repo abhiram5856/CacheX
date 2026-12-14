@@ -1,11 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ChartNoAxesCombined,
   GitCompareArrows,
   Loader2,
   RotateCcw,
-  Sparkles,
-  Trophy,
 } from "lucide-react";
 import {
   Bar,
@@ -24,11 +22,14 @@ import type {
   ImplementationMode,
 } from "../types/cachex";
 import {
+  AXIS_TICK_STYLE,
+  CHART_TOOLTIP_STYLE,
   POLICIES,
   PRESET_SEQUENCES,
   formatHitRatio,
   parseCapacityAndRequests,
 } from "../utils/cacheHelpers";
+import { RatioSplitBar, VerdictStrip } from "./InsightComponents";
 import { EmptyStateCard, ErrorBanner, LoadingPanel } from "./StatusStates";
 
 interface ComparisonViewProps {
@@ -49,30 +50,45 @@ export function ComparisonView({
   const [implementation, setImplementation] =
     useState<ImplementationMode>("optimized");
   const [includeSteps, setIncludeSteps] = useState<boolean>(true);
+  const [onlyDivergences, setOnlyDivergences] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [compareData, setCompareData] = useState<CompareResponse | null>(null);
 
-  async function executeCompare() {
-    const parsed = parseCapacityAndRequests(capacityInput, sequenceInput, {
-      requireStepsLimit: includeSteps,
-    });
-    if ("error" in parsed) {
-      setError(parsed.error);
-      return;
+  async function executeCompare(
+    overrideCapacity?: number,
+    overrideRequests?: string[]
+  ) {
+    let capacity: number;
+    let requests: string[];
+
+    if (overrideCapacity !== undefined && overrideRequests !== undefined) {
+      capacity = overrideCapacity;
+      requests = overrideRequests;
+    } else {
+      const parsed = parseCapacityAndRequests(capacityInput, sequenceInput, {
+        requireStepsLimit: includeSteps,
+      });
+      if ("error" in parsed) {
+        setError(parsed.error);
+        return;
+      }
+      capacity = parsed.capacity;
+      requests = parsed.requests;
     }
 
     setLoading(true);
     setError(null);
     try {
       const response = await runCompare({
-        capacity: parsed.capacity,
-        requests: parsed.requests,
+        capacity,
+        requests,
         algorithms: ["FIFO", "LRU", "LFU"],
         implementation,
-        includeSteps,
+        includeSteps: overrideRequests ? true : includeSteps,
       });
       setCompareData(response);
+      setOnlyDivergences(false);
       if (response.results.length > 0) {
         const best = response.results.reduce((a, b) =>
           b.stats.hitRatio > a.stats.hitRatio ? b : a
@@ -111,6 +127,7 @@ export function ComparisonView({
     setImplementation("optimized");
     onSequenceChange("");
     setIncludeSteps(true);
+    setOnlyDivergences(false);
     setError(null);
     setCompareData(null);
   }
@@ -122,6 +139,7 @@ export function ComparisonView({
     onSequenceChange(preset.requests.join(", "));
     setIncludeSteps(true);
     setError(null);
+    void executeCompare(preset.capacity, preset.requests);
   }
 
   const results = compareData?.results ?? null;
@@ -139,12 +157,18 @@ export function ComparisonView({
       }))
     : [];
 
-  const fifoSteps =
-    results?.find((r) => r.algorithm === "FIFO")?.steps ?? [];
-  const lruSteps =
-    results?.find((r) => r.algorithm === "LRU")?.steps ?? [];
-  const lfuSteps =
-    results?.find((r) => r.algorithm === "LFU")?.steps ?? [];
+  const fifoSteps = useMemo(
+    () => results?.find((r) => r.algorithm === "FIFO")?.steps ?? [],
+    [results]
+  );
+  const lruSteps = useMemo(
+    () => results?.find((r) => r.algorithm === "LRU")?.steps ?? [],
+    [results]
+  );
+  const lfuSteps = useMemo(
+    () => results?.find((r) => r.algorithm === "LFU")?.steps ?? [],
+    [results]
+  );
   const hasSteps =
     fifoSteps.length > 0 || lruSteps.length > 0 || lfuSteps.length > 0;
   const stepCount = Math.max(
@@ -152,51 +176,124 @@ export function ComparisonView({
     lruSteps.length,
     lfuSteps.length
   );
-  const maxStepComparisonRows = 200;
+
+  const deltaRows = useMemo(() => {
+    const rows: {
+      step: number;
+      key: string;
+      steps: [
+        (typeof fifoSteps)[number] | undefined,
+        (typeof lruSteps)[number] | undefined,
+        (typeof lfuSteps)[number] | undefined,
+      ];
+      diverged: boolean;
+      anyDiff: boolean;
+    }[] = [];
+
+    for (let idx = 0; idx < stepCount; idx++) {
+      const f = fifoSteps[idx];
+      const l = lruSteps[idx];
+      const u = lfuSteps[idx];
+      const refStep = f ?? l ?? u;
+      if (!refStep) continue;
+
+      const hitsSet = new Set([f?.hit, l?.hit, u?.hit]);
+      const evictsSet = new Set([
+        f?.evictedKey ?? "",
+        l?.evictedKey ?? "",
+        u?.evictedKey ?? "",
+      ]);
+      const statesSet = new Set([
+        (f?.state ?? []).join("|"),
+        (l?.state ?? []).join("|"),
+        (u?.state ?? []).join("|"),
+      ]);
+
+      const diverged = hitsSet.size > 1 || evictsSet.size > 1;
+      rows.push({
+        step: refStep.step,
+        key: refStep.key,
+        steps: [f, l, u],
+        diverged,
+        anyDiff: diverged || statesSet.size > 1,
+      });
+    }
+    return rows;
+  }, [fifoSteps, lruSteps, lfuSteps, stepCount]);
+
+  const divergenceCount = useMemo(
+    () => deltaRows.filter((r) => r.anyDiff).length,
+    [deltaRows]
+  );
+
+  const visibleDeltaRows = useMemo(() => {
+    const filtered = onlyDivergences
+      ? deltaRows.filter((r) => r.anyDiff)
+      : deltaRows;
+    return filtered.slice(0, 200);
+  }, [deltaRows, onlyDivergences]);
+
+  const verdict = useMemo(() => {
+    if (!compareData || !results || results.length === 0 || maxHitRatio === null) {
+      return null;
+    }
+    const sorted = [...results].sort(
+      (a, b) => b.stats.hitRatio - a.stats.hitRatio
+    );
+    const winners = sorted.filter((r) => r.stats.hitRatio === maxHitRatio);
+    const lowest = sorted[sorted.length - 1];
+
+    if (maxHitRatio === 0) {
+      return {
+        tone: "warn" as const,
+        title: "0.00% hit ratio across all policies",
+        detail:
+          compareData.capacity === 0
+            ? "Capacity is 0 — no entries cached."
+            : "No repeated requests fit inside capacity.",
+      };
+    }
+
+    if (winners.length === 1) {
+      const top = winners[0];
+      const runnerUp = sorted[1];
+      const leadPp = (top.stats.hitRatio - runnerUp.stats.hitRatio) * 100;
+      const hitsSaved = top.stats.hits - lowest.stats.hits;
+      return {
+        tone: "success" as const,
+        title: `${top.algorithm} leads at ${formatHitRatio(top.stats.hitRatio)}`,
+        detail: `+${leadPp.toFixed(1)} pp over ${runnerUp.algorithm}, ${hitsSaved} more hits than ${lowest.algorithm}`,
+      };
+    }
+
+    const tiedNames = winners.map((w) => w.algorithm).join(" & ");
+    return {
+      tone: "accent" as const,
+      title: `${tiedNames} tied at ${formatHitRatio(maxHitRatio)}`,
+      detail:
+        divergenceCount > 0
+          ? `States/evictions differed at ${divergenceCount} step${divergenceCount === 1 ? "" : "s"} — trace ended before next reuse`
+          : undefined,
+    };
+  }, [compareData, results, maxHitRatio, divergenceCount]);
 
   return (
     <>
-      {/* Policy Comparison Header */}
-      <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Policy Comparison
-          </h2>
-          <p className="mt-2 text-sm text-slate-400">
-            Evaluate FIFO, LRU, and LFU side by side on identical request traces
-            using the Java engine.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 rounded-lg border border-cyan-400/25 bg-cyan-400/10 px-4 py-2.5 text-xs font-medium text-cyan-300">
-          <GitCompareArrows className="h-4 w-4 shrink-0" />
-          Live Backend: POST /api/compare
-        </div>
-      </section>
-
-      {/* Comparison Input Controls */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
+      <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-semibold">Comparison Workload</h3>
-            <p className="mt-1 text-xs text-slate-500">
-              Runs FIFO, LRU, and LFU sequentially on the exact same trace via{" "}
-              <code className="text-cyan-300">/api/compare</code>.
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-200">
+            Compare Setup
+          </h2>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs text-slate-400">
-              <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-              Presets:
-            </span>
+          <div className="flex flex-wrap items-center gap-1.5">
             {PRESET_SEQUENCES.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
+                disabled={loading}
                 onClick={() => handleApplyPreset(preset.id)}
                 title={preset.note}
-                className="cursor-pointer rounded-lg border border-slate-800 bg-[#111c2e] px-2.5 py-1.5 text-xs text-slate-300 transition hover:border-cyan-400/40 hover:text-cyan-200"
+                className="cursor-pointer rounded-md border border-slate-800 bg-[#0a0e17] px-2.5 py-1 text-xs text-slate-300 transition hover:border-slate-700 hover:text-white disabled:opacity-50"
               >
                 {preset.label} ({preset.badge})
               </button>
@@ -204,14 +301,14 @@ export function ComparisonView({
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-6 space-y-6">
-          <div className="grid gap-5 lg:grid-cols-4">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          <div className="grid gap-4 lg:grid-cols-4">
             <div>
               <label
                 htmlFor="comparison-capacity"
-                className="block text-sm font-medium text-slate-300"
+                className="block text-xs font-medium text-slate-400"
               >
-                Cache Capacity
+                Capacity (&ge; 0)
               </label>
               <input
                 id="comparison-capacity"
@@ -220,33 +317,27 @@ export function ComparisonView({
                 step={1}
                 value={capacityInput}
                 onChange={(e) => onCapacityChange(e.target.value)}
-                className="mt-2 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-4 py-2.5 text-sm text-slate-100 outline-none transition focus:border-cyan-400/60"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
               />
-              <p className="mt-1.5 text-xs text-slate-500">
-                Shared capacity (&ge; 0) across FIFO, LRU, and LFU.
-              </p>
             </div>
 
             <div>
-              <span className="block text-sm font-medium text-slate-300">
-                Implementation
+              <span className="block text-xs font-medium text-slate-400">
+                Engine Mode
               </span>
-              <div className="mt-2 grid grid-cols-2 gap-2">
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 {(["optimized", "reference"] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => setImplementation(mode)}
-                    className={`cursor-pointer rounded-xl border px-3 py-2.5 text-left transition ${
+                    className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-medium capitalize transition ${
                       implementation === mode
-                        ? "border-cyan-400/40 bg-cyan-400/10 text-cyan-300"
-                        : "border-slate-800 bg-[#0a1220] text-slate-300 hover:border-slate-700"
+                        ? "border-cyan-500/50 bg-cyan-500/10 text-cyan-300"
+                        : "border-slate-800 bg-[#0a0e17] text-slate-400 hover:text-slate-200"
                     }`}
                   >
-                    <p className="text-xs font-semibold capitalize">{mode}</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      {mode === "optimized" ? "O(1)" : "O(n)"}
-                    </p>
+                    {mode} {mode === "optimized" ? "O(1)" : "O(n)"}
                   </button>
                 ))}
               </div>
@@ -256,9 +347,9 @@ export function ComparisonView({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="comparison-sequence"
-                  className="block text-sm font-medium text-slate-300"
+                  className="block text-xs font-medium text-slate-400"
                 >
-                  Request Sequence (comma or space separated keys)
+                  Request Keys
                 </label>
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-400">
                   <input
@@ -267,7 +358,7 @@ export function ComparisonView({
                     onChange={(e) => setIncludeSteps(e.target.checked)}
                     className="rounded border-slate-700 accent-cyan-400"
                   />
-                  Include step delta trace
+                  Include step delta
                 </label>
               </div>
               <textarea
@@ -275,8 +366,8 @@ export function ComparisonView({
                 rows={2}
                 value={sequenceInput}
                 onChange={(e) => onSequenceChange(e.target.value)}
-                placeholder="e.g. A, A, A, B, C, D"
-                className="mt-2 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-4 py-2.5 font-mono text-sm text-slate-100 placeholder-slate-600 outline-none transition focus:border-cyan-400/60"
+                placeholder="A, B, A, C, A, D, E, A"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 font-mono text-sm text-slate-100 placeholder-slate-600 outline-none focus:border-cyan-500/60"
               />
             </div>
           </div>
@@ -288,16 +379,16 @@ export function ComparisonView({
             />
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="submit"
               disabled={loading}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
             >
               {loading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <GitCompareArrows className="h-4 w-4" />
+                <GitCompareArrows className="h-3.5 w-3.5" />
               )}
               {loading ? "Comparing..." : "Compare Policies"}
             </button>
@@ -306,448 +397,339 @@ export function ComparisonView({
               type="button"
               onClick={handleClear}
               disabled={loading}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-[#111c2e] px-5 py-2.5 text-sm font-medium text-slate-300 transition hover:border-slate-600 hover:text-slate-100 disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0a0e17] px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-700 disabled:opacity-60"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
               Reset
             </button>
           </div>
         </form>
       </section>
 
-      {loading && (
-        <LoadingPanel
-          title="Comparing FIFO, LRU, and LFU..."
-          description="Executing all three policies on the Java engine via /api/compare."
+      {loading && <LoadingPanel title="Comparing FIFO, LRU, and LFU..." />}
+
+      {!loading && verdict && (
+        <VerdictStrip
+          tone={verdict.tone}
+          title={verdict.title}
+          detail={verdict.detail}
         />
       )}
 
-      {/* Side-by-Side Comparison Cards */}
       {!loading && (
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-lg font-semibold">
-                Side-by-Side Policy Results
-              </h3>
-              <p className="text-xs text-slate-500">
-                {compareData
-                  ? `Backend comparison for capacity ${compareData.capacity} (${compareData.implementation}) across ${compareData.totalRequests.toLocaleString()} requests.`
-                  : "Enter a capacity and request sequence above, then click Compare Policies."}
-              </p>
-            </div>
-          </div>
+        <section className="grid gap-4 md:grid-cols-3">
+          {POLICIES.map((policy) => {
+            const result = results?.find((item) => item.algorithm === policy.id);
+            const isWinner =
+              result &&
+              maxHitRatio !== null &&
+              maxHitRatio > 0 &&
+              result.stats.hitRatio === maxHitRatio;
 
-          <div className="grid gap-4 md:grid-cols-3">
-            {POLICIES.map((policy) => {
-              const result = results?.find(
-                (item) => item.algorithm === policy.id
-              );
-              const isWinner =
-                result &&
-                maxHitRatio !== null &&
-                maxHitRatio > 0 &&
-                result.stats.hitRatio === maxHitRatio;
-
-              return (
-                <div
-                  key={policy.id}
-                  className={`rounded-2xl border bg-[#0e1728] p-6 transition ${
-                    isWinner
-                      ? "border-cyan-400/50 ring-1 ring-cyan-400/20"
-                      : "border-slate-800 hover:border-slate-700"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-3">
-                      <div
-                        className={`h-8 w-1.5 rounded-full ${policy.accentBar}`}
-                      />
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-base font-bold">{policy.label}</h4>
-                          {isWinner && (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-400/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                              <Trophy className="h-3 w-3" />
-                              Best
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500">
-                          {policy.description}
-                        </p>
-                      </div>
+            return (
+              <div
+                key={policy.id}
+                className={`rounded-xl border bg-[#0f1420] p-5 transition ${
+                  isWinner ? "border-cyan-500/45" : "border-slate-800/80"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-sm font-semibold text-slate-100">
+                        {policy.label}
+                      </h3>
+                      {isWinner && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                          Top
+                        </span>
+                      )}
                     </div>
-
-                    <span
-                      className={`rounded-lg bg-[#111c2e] px-2.5 py-1 text-xs font-semibold ${policy.accentText}`}
-                    >
-                      {result ? formatHitRatio(result.stats.hitRatio) : "--"}
-                    </span>
+                    <p className="text-xs text-slate-500">{policy.description}</p>
                   </div>
+                  <span
+                    className={`font-mono text-base font-semibold tabular-nums ${policy.accentText}`}
+                  >
+                    {result ? formatHitRatio(result.stats.hitRatio) : "--"}
+                  </span>
+                </div>
 
-                  <div className="mt-5 space-y-3 border-t border-slate-800 pt-4 text-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Total Requests</span>
-                      <span className="font-semibold text-blue-400">
-                        {result
-                          ? result.stats.totalRequests.toLocaleString()
-                          : "--"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Cache Hits</span>
-                      <span className="font-semibold text-emerald-400">
-                        {result ? result.stats.hits.toLocaleString() : "--"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Cache Misses</span>
-                      <span className="font-semibold text-rose-400">
-                        {result ? result.stats.misses.toLocaleString() : "--"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Hit Ratio</span>
-                      <span className="font-semibold text-cyan-400">
-                        {result ? formatHitRatio(result.stats.hitRatio) : "--"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Evictions</span>
-                      <span className="font-semibold text-orange-400">
-                        {result ? result.stats.evictions.toLocaleString() : "--"}
-                      </span>
-                    </div>
+                {result && (
+                  <div className="mt-4">
+                    <RatioSplitBar
+                      hitRatio={result.stats.hitRatio}
+                      hits={result.stats.hits}
+                      misses={result.stats.misses}
+                      heightClass="h-1.5"
+                    />
+                  </div>
+                )}
+
+                <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-800/80 pt-3 text-xs tabular-nums">
+                  <div>
+                    <p className="text-slate-500">Hits</p>
+                    <p className="mt-0.5 font-mono font-medium text-emerald-400">
+                      {result ? result.stats.hits.toLocaleString() : "--"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Misses</p>
+                    <p className="mt-0.5 font-mono font-medium text-rose-400">
+                      {result ? result.stats.misses.toLocaleString() : "--"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Evictions</p>
+                    <p className="mt-0.5 font-mono font-medium text-amber-400">
+                      {result ? result.stats.evictions.toLocaleString() : "--"}
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            );
+          })}
         </section>
       )}
 
-      {/* Comparison Summary Table + Recharts */}
       {!loading && (
-        <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="font-semibold">Visual Policy Comparison</h3>
-              <p className="mt-1 text-xs text-slate-500">
-                Hit ratio, hits, misses, and evictions across FIFO, LRU, and LFU
-              </p>
-            </div>
-            {compareData && (
-              <span className="rounded-lg border border-slate-800 bg-[#111c2e] px-3 py-1.5 text-xs text-slate-300">
-                {compareData.totalRequests.toLocaleString()} requests compared
-              </span>
-            )}
-          </div>
+        <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
+          <h3 className="text-sm font-semibold text-slate-200">
+            Policy Charts
+          </h3>
 
           {results ? (
-            <div className="mt-6 space-y-6">
-              {/* Summary Metrics Table */}
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead className="bg-[#111c2e] text-xs uppercase tracking-wider text-slate-400">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">Policy</th>
-                      <th className="px-4 py-3 font-medium">Hit Ratio</th>
-                      <th className="px-4 py-3 font-medium">Miss Ratio</th>
-                      <th className="px-4 py-3 font-medium">Hits</th>
-                      <th className="px-4 py-3 font-medium">Misses</th>
-                      <th className="px-4 py-3 font-medium">Evictions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800 bg-[#0a1220]">
-                    {results.map((res) => {
-                      const meta = POLICIES.find((p) => p.id === res.algorithm);
-                      return (
-                        <tr
-                          key={res.algorithm}
-                          className="hover:bg-[#111c2e]/60"
-                        >
-                          <td className="px-4 py-3 font-semibold text-slate-100">
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className={`h-2.5 w-2.5 rounded-full ${
-                                  meta?.accentBar ?? "bg-cyan-400"
-                                }`}
-                              />
-                              {res.algorithm}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs font-semibold text-cyan-300">
-                            {formatHitRatio(res.stats.hitRatio)}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-slate-300">
-                            {formatHitRatio(res.stats.missRatio)}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-emerald-400">
-                            {res.stats.hits.toLocaleString()}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-rose-400">
-                            {res.stats.misses.toLocaleString()}
-                          </td>
-                          <td className="px-4 py-3 font-mono text-xs text-orange-400">
-                            {res.stats.evictions.toLocaleString()}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+            <div className="mt-4 grid gap-5 lg:grid-cols-2">
+              <div className="rounded-lg border border-slate-800/80 bg-[#0a0e17] p-4">
+                <p className="text-xs text-slate-400">Hit Ratio (%)</p>
+                <div className="mt-3 h-60 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis
+                        dataKey="policy"
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
+                      />
+                      <YAxis
+                        domain={[0, 100]}
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
+                        unit="%"
+                      />
+                      <Tooltip
+                        contentStyle={CHART_TOOLTIP_STYLE}
+                        formatter={(value) => [`${value}%`, "Hit Ratio"]}
+                      />
+                      <Bar
+                        dataKey="hitRate"
+                        fill="#22d3ee"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={48}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               </div>
 
-              {/* Charts */}
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-                  <h4 className="text-sm font-medium text-slate-300">
-                    Hit Ratio (%) by Policy
-                  </h4>
-                  <div className="mt-4 h-72 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={chartData}
-                        margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                        <XAxis
-                          dataKey="policy"
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
-                        />
-                        <YAxis
-                          domain={[0, 100]}
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
-                          unit="%"
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: "#0e1728",
-                            borderColor: "#1e293b",
-                            borderRadius: "0.75rem",
-                            color: "#f1f5f9",
-                          }}
-                          formatter={(value) => [`${value}%`, "Hit Ratio"]}
-                        />
-                        <Bar
-                          dataKey="hitRate"
-                          name="Hit Ratio (%)"
-                          fill="#22d3ee"
-                          radius={[6, 6, 0, 0]}
-                          maxBarSize={56}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-                  <h4 className="text-sm font-medium text-slate-300">
-                    Hits, Misses &amp; Evictions Breakdown
-                  </h4>
-                  <div className="mt-4 h-72 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart
-                        data={chartData}
-                        margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                        <XAxis
-                          dataKey="policy"
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
-                        />
-                        <YAxis
-                          allowDecimals={false}
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: "#0e1728",
-                            borderColor: "#1e293b",
-                            borderRadius: "0.75rem",
-                            color: "#f1f5f9",
-                          }}
-                        />
-                        <Legend
-                          wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }}
-                        />
-                        <Bar
-                          dataKey="Hits"
-                          fill="#34d399"
-                          radius={[4, 4, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="Misses"
-                          fill="#fb7185"
-                          radius={[4, 4, 0, 0]}
-                        />
-                        <Bar
-                          dataKey="Evictions"
-                          fill="#fb923c"
-                          radius={[4, 4, 0, 0]}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+              <div className="rounded-lg border border-slate-800/80 bg-[#0a0e17] p-4">
+                <p className="text-xs text-slate-400">
+                  Hits / Misses / Evictions
+                </p>
+                <div className="mt-3 h-60 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis
+                        dataKey="policy"
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
+                      />
+                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
+                      <Legend
+                        wrapperStyle={{ fontSize: "11.5px", color: "#94a3b8" }}
+                      />
+                      <Bar
+                        dataKey="Hits"
+                        fill="#34d399"
+                        radius={[3, 3, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="Misses"
+                        fill="#fb7185"
+                        radius={[3, 3, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="Evictions"
+                        fill="#fbbf24"
+                        radius={[3, 3, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="mt-6">
+            <div className="mt-4">
               <EmptyStateCard
                 icon={ChartNoAxesCombined}
-                title="No comparison chart data yet"
-                description="Choose a preset or enter a capacity and request sequence, then click Compare Policies to evaluate FIFO, LRU, and LFU."
-                minHeightClass="min-h-56"
+                title="No comparison data"
+                description="Choose a preset or click Compare Policies above."
+                minHeightClass="min-h-40"
               />
             </div>
           )}
         </section>
       )}
 
-      {/* Side-by-Side Step Eviction & State Comparison */}
       {!loading && hasSteps && (
-        <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
+        <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-semibold">
-                Step-by-Step Eviction &amp; State Delta
+              <h3 className="text-sm font-semibold text-slate-200">
+                Step Delta
               </h3>
-              <p className="mt-1 text-xs text-slate-500">
-                Compare exact hits, misses, evictions, and cache state order
-                across all three policies per request
+              <p className="mt-0.5 text-xs text-slate-500">
+                Side-by-side cache states (index 0 evicted next).
               </p>
             </div>
-            <span className="rounded-lg border border-slate-800 bg-[#111c2e] px-3 py-1.5 text-xs text-slate-300">
-              {stepCount > maxStepComparisonRows
-                ? `Showing first ${maxStepComparisonRows} of ${stepCount} steps`
-                : `${stepCount} steps`}
-            </span>
+
+            <div className="inline-flex rounded-lg border border-slate-800 bg-[#0a0e17] p-0.5">
+              <button
+                type="button"
+                onClick={() => setOnlyDivergences(false)}
+                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition ${
+                  !onlyDivergences
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                All ({stepCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyDivergences(true)}
+                className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition ${
+                  onlyDivergences
+                    ? "bg-slate-800 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Diverged ({divergenceCount})
+              </button>
+            </div>
           </div>
 
-          <div className="mt-5 overflow-x-auto rounded-xl border border-slate-800">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="bg-[#111c2e] uppercase tracking-wider text-slate-400">
-                <tr>
-                  <th className="px-3 py-3 font-medium">Step</th>
-                  <th className="px-3 py-3 font-medium">Key</th>
-                  <th className="px-3 py-3 font-medium text-blue-300">
-                    FIFO (State / Evict)
-                  </th>
-                  <th className="px-3 py-3 font-medium text-cyan-300">
-                    LRU (State / Evict)
-                  </th>
-                  <th className="px-3 py-3 font-medium text-purple-300">
-                    LFU (State / Evict)
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800 bg-[#0a1220]">
-                {Array.from(
-                  { length: Math.min(stepCount, maxStepComparisonRows) },
-                  (_, idx) => {
-                    const f = fifoSteps[idx];
-                    const l = lruSteps[idx];
-                    const u = lfuSteps[idx];
-                    const refStep = f ?? l ?? u;
-                    return (
-                      <tr key={refStep.step} className="hover:bg-[#111c2e]/60">
-                        <td className="px-3 py-2.5 text-slate-400">
-                          #{refStep.step}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono font-semibold text-slate-100">
-                          {refStep.key}
-                        </td>
-                        {[f, l, u].map((st, policyIdx) => (
-                          <td key={policyIdx} className="px-3 py-2.5">
-                            {st ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                    st.hit
-                                      ? "bg-emerald-400/15 text-emerald-300"
-                                      : "bg-rose-400/15 text-rose-300"
-                                  }`}
-                                >
-                                  {st.hit ? "Hit" : "Miss"}
+          {visibleDeltaRows.length > 0 ? (
+            <div className="mt-4 overflow-x-auto rounded-lg border border-slate-800/80">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="bg-[#0a0e17] uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5 font-medium">Step</th>
+                    <th className="px-3 py-2.5 font-medium">Key</th>
+                    <th className="px-3 py-2.5 font-medium">FIFO</th>
+                    <th className="px-3 py-2.5 font-medium">LRU</th>
+                    <th className="px-3 py-2.5 font-medium">LFU</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80 bg-[#0c101a] tabular-nums">
+                  {visibleDeltaRows.map((row) => (
+                    <tr
+                      key={row.step}
+                      className={
+                        row.diverged
+                          ? "bg-amber-500/[0.05] hover:bg-amber-500/10"
+                          : "hover:bg-slate-800/30"
+                      }
+                    >
+                      <td className="px-3 py-2.5 text-slate-400">
+                        #{row.step}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono font-medium text-slate-100">
+                        {row.key}
+                      </td>
+                      {row.steps.map((st, policyIdx) => (
+                        <td key={policyIdx} className="px-3 py-2.5">
+                          {st ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                  st.hit
+                                    ? "bg-emerald-500/15 text-emerald-300"
+                                    : "bg-rose-500/15 text-rose-300"
+                                }`}
+                              >
+                                {st.hit ? "H" : "M"}
+                              </span>
+                              <span className="font-mono text-slate-300">
+                                [{st.state.join(", ")}]
+                              </span>
+                              {st.evictedKey && (
+                                <span className="font-mono text-[11px] text-amber-300">
+                                  -{st.evictedKey}
                                 </span>
-                                <span className="font-mono text-slate-300">
-                                  [{st.state.join(", ")}]
-                                </span>
-                                {st.evictedKey && (
-                                  <span className="rounded bg-orange-400/15 px-1.5 py-0.5 font-mono text-[11px] text-orange-300">
-                                    evict: {st.evictedKey}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-slate-600">&mdash;</span>
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                    );
-                  }
-                )}
-              </tbody>
-            </table>
-          </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-600">-</span>
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="mt-4">
+              <EmptyStateCard
+                icon={GitCompareArrows}
+                title="No divergent steps"
+                description="All three policies produced identical states and outcomes at each step."
+                minHeightClass="min-h-28"
+              />
+            </div>
+          )}
         </section>
       )}
 
-      {/* Complexity Comparison Table */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
-        <div>
-          <h3 className="font-semibold">Engine Data Structures &amp; Complexity</h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Role A&apos;s Java implementations (where n is cache capacity)
-          </p>
-        </div>
-
-        <div className="mt-6 overflow-x-auto rounded-xl border border-slate-800">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-[#111c2e] text-xs uppercase tracking-wider text-slate-400">
+      {/* Complexity Reference */}
+      <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
+        <h3 className="text-sm font-semibold text-slate-200">
+          Complexity Summary
+        </h3>
+        <div className="mt-3 overflow-x-auto rounded-lg border border-slate-800/80">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-[#0a0e17] uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-4 py-3 font-medium">Policy</th>
-                <th className="px-4 py-3 font-medium">Optimized</th>
-                <th className="px-4 py-3 font-medium">Reference</th>
-                <th className="px-4 py-3 font-medium">Space</th>
-                <th className="px-4 py-3 font-medium">Data Structure &amp; Rule</th>
+                <th className="px-4 py-2.5 font-medium">Policy</th>
+                <th className="px-4 py-2.5 font-medium">Optimized</th>
+                <th className="px-4 py-2.5 font-medium">Reference</th>
+                <th className="px-4 py-2.5 font-medium">Space</th>
+                <th className="px-4 py-2.5 font-medium">Data Structure</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800 bg-[#0a1220]">
+            <tbody className="divide-y divide-slate-800/80 bg-[#0c101a]">
               {POLICIES.map((policy) => (
-                <tr
-                  key={policy.id}
-                  className="transition hover:bg-[#111c2e]/60"
-                >
-                  <td className="px-4 py-3 font-semibold text-slate-100">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`h-2.5 w-2.5 rounded-full ${policy.accentBar}`}
-                      />
-                      {policy.label}
-                    </div>
+                <tr key={policy.id} className="hover:bg-slate-800/30">
+                  <td className="px-4 py-2.5 font-medium text-slate-100">
+                    {policy.label}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-cyan-300">
+                  <td className="px-4 py-2.5 font-mono text-cyan-300">
                     {policy.optimizedComplexity}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-300">
+                  <td className="px-4 py-2.5 font-mono text-slate-300">
                     {policy.referenceComplexity}
                   </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-300">
+                  <td className="px-4 py-2.5 font-mono text-slate-300">
                     {policy.spaceComplexity}
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-400">
-                    <span className="font-medium text-slate-200">
-                      {policy.dataStructure}:
-                    </span>{" "}
-                    {policy.evictionRule}
+                  <td className="px-4 py-2.5 text-slate-400">
+                    {policy.dataStructure}
                   </td>
                 </tr>
               ))}

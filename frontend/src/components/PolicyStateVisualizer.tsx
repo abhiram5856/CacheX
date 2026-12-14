@@ -1,22 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeftRight,
-  ArrowRight,
+  ArrowDown,
   ChevronLeft,
   ChevronRight,
-  Flame,
+  ChevronsRight,
   Pause,
   Play,
   RotateCcw,
-  Trash2,
 } from "lucide-react";
-import type { PolicyName, StepRecord } from "../types/cachex";
-import { deriveStepsMetadata } from "../utils/cacheHelpers";
+import type { PolicyName } from "../types/cachex";
+import type { DerivedStepInfo } from "../utils/cacheHelpers";
+import { formatHitRatio } from "../utils/cacheHelpers";
 
 interface PolicyStateVisualizerProps {
   policy: PolicyName;
   capacity: number;
-  steps: StepRecord[];
+  derived: DerivedStepInfo[];
   activeStepIndex: number;
   onStepChange: (index: number) => void;
 }
@@ -30,87 +29,120 @@ const SPEEDS = [
 export function PolicyStateVisualizer({
   policy,
   capacity,
-  steps,
+  derived,
   activeStepIndex,
   onStepChange,
 }: PolicyStateVisualizerProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedMs, setSpeedMs] = useState(900);
 
-  const derived = useMemo(
-    () => deriveStepsMetadata(steps, policy),
-    [steps, policy]
-  );
-
-  const playing = isPlaying && steps.length > 0 && activeStepIndex < steps.length - 1;
+  const playing =
+    isPlaying && derived.length > 0 && activeStepIndex < derived.length - 1;
 
   useEffect(() => {
     if (!playing) return;
     const timer = window.setTimeout(() => {
-      const next = Math.min(steps.length - 1, activeStepIndex + 1);
+      const next = Math.min(derived.length - 1, activeStepIndex + 1);
       onStepChange(next);
-      if (next >= steps.length - 1) {
+      if (next >= derived.length - 1) {
         setIsPlaying(false);
       }
     }, speedMs);
     return () => window.clearTimeout(timer);
-  }, [playing, activeStepIndex, steps.length, speedMs, onStepChange]);
+  }, [playing, activeStepIndex, derived.length, speedMs, onStepChange]);
 
-  if (steps.length === 0) {
+  useEffect(() => {
+    if (derived.length === 0) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setIsPlaying(false);
+        onStepChange(Math.min(derived.length - 1, activeStepIndex + 1));
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setIsPlaying(false);
+        onStepChange(Math.max(0, activeStepIndex - 1));
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [derived.length, activeStepIndex, onStepChange]);
+
+  const evictionIndices = useMemo(
+    () =>
+      derived
+        .map((d, idx) => (d.step.evictedKey !== null ? idx : -1))
+        .filter((idx) => idx >= 0),
+    [derived]
+  );
+
+  if (derived.length === 0) {
     return null;
   }
 
   const safeIndex = Math.max(0, Math.min(activeStepIndex, derived.length - 1));
   const current = derived[safeIndex];
-  const { step, promotedFromIndex, lfuFrequencies, lfuBuckets, minFreq } =
-    current;
+  const {
+    step,
+    prevState,
+    prevLfuFrequencies,
+    lfuBuckets,
+    minFreq,
+    hitsSoFar,
+    missesSoFar,
+    evictionsSoFar,
+    hitRatioSoFar,
+  } = current;
 
-  const nextVictim = step.state.length > 0 ? step.state[0] : null;
   const maxPillsPreview = 120;
   const visiblePills =
-    steps.length <= maxPillsPreview
-      ? steps
-      : steps.slice(
+    derived.length <= maxPillsPreview
+      ? derived
+      : derived.slice(
           Math.max(0, safeIndex - 30),
-          Math.min(steps.length, Math.max(0, safeIndex - 30) + maxPillsPreview)
+          Math.min(derived.length, Math.max(0, safeIndex - 30) + maxPillsPreview)
         );
 
+  const nextEvictionIndex = evictionIndices.find((idx) => idx > safeIndex);
+  const showFreeSlots = capacity > 0 && capacity <= 12;
+  const freeSlotCount = showFreeSlots
+    ? Math.max(0, capacity - step.state.length)
+    : 0;
+
   return (
-    <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-5 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="space-y-4 rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
+      {/* Header + Live Running Counters */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="font-semibold">
-            Interactive {policy} Data Structure Visualizer
+          <h3 className="text-sm font-semibold text-slate-200">
+            Playback &amp; {policy} Flow
           </h3>
-          <p className="mt-1 text-xs text-slate-400">
-            {policy === "FIFO" &&
-              "Queue ordered HEAD (next eviction victim) → TAIL (newest inserted). Hits leave order unchanged."}
-            {policy === "LRU" &&
-              "Doubly Linked List ordered LRU (next victim) ⇄ MRU (most recently used). Hits promote key to MRU tail."}
-            {policy === "LFU" &&
-              "Frequency buckets ordered lowest → highest frequency. Ties inside minFreq bucket evict oldest first."}
+          <p className="mt-0.5 text-xs text-slate-500">
+            {policy === "FIFO" && "Slot 1 oldest (Head); hits stay fixed."}
+            {policy === "LRU" && "Slot 1 coldest (LRU); hits promote right."}
+            {policy === "LFU" && "Lowest frequency bucket evicts first."}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="rounded-lg border border-slate-800 bg-[#111c2e] px-3 py-1.5 text-xs font-medium text-slate-300">
-            Step {step.step} / {steps.length}
+        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+          <span className="text-slate-400">
+            Running:{" "}
+            <strong className="text-cyan-300">
+              {formatHitRatio(hitRatioSoFar, 1)}
+            </strong>{" "}
+            ({hitsSoFar}H / {missesSoFar}M / {evictionsSoFar}E)
           </span>
-          <span
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              step.hit
-                ? "bg-emerald-400/15 text-emerald-300"
-                : "bg-rose-400/15 text-rose-300"
-            }`}
-          >
-            Key &quot;{step.key}&quot; &rarr; {step.hit ? "HIT" : "MISS"}
+          <span className="rounded border border-slate-800 bg-[#0a0e17] px-2 py-0.5 text-slate-300">
+            {step.step} / {derived.length}
           </span>
         </div>
       </div>
 
-      {/* Playback Controls & Scrubber */}
-      <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-[#0a1220] p-3.5">
-        <div className="flex items-center gap-1.5">
+      {/* Controls Bar */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-slate-800 bg-[#0a0e17] p-2.5">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => {
@@ -119,9 +151,9 @@ export function PolicyStateVisualizer({
             }}
             disabled={safeIndex === 0}
             title="Reset to step 1"
-            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-[#111c2e] text-slate-300 transition hover:border-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-800 bg-[#0f1420] text-slate-300 transition hover:border-slate-700 disabled:opacity-40"
           >
-            <RotateCcw className="h-4 w-4" />
+            <RotateCcw className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -132,22 +164,22 @@ export function PolicyStateVisualizer({
             }}
             disabled={safeIndex === 0}
             title="Previous step"
-            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-[#111c2e] text-slate-300 transition hover:border-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-800 bg-[#0f1420] text-slate-300 transition hover:border-slate-700 disabled:opacity-40"
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-3.5 w-3.5" />
           </button>
 
           <button
             type="button"
             onClick={() => {
-              if (!playing && safeIndex >= steps.length - 1) {
+              if (!playing && safeIndex >= derived.length - 1) {
                 onStepChange(0);
                 setIsPlaying(true);
               } else {
                 setIsPlaying((prev) => !prev);
               }
             }}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-cyan-500 px-3 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
           >
             {playing ? (
               <>
@@ -166,42 +198,66 @@ export function PolicyStateVisualizer({
             type="button"
             onClick={() => {
               setIsPlaying(false);
-              onStepChange(Math.min(steps.length - 1, safeIndex + 1));
+              onStepChange(Math.min(derived.length - 1, safeIndex + 1));
             }}
-            disabled={safeIndex >= steps.length - 1}
+            disabled={safeIndex >= derived.length - 1}
             title="Next step"
-            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-[#111c2e] text-slate-300 transition hover:border-slate-700 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-800 bg-[#0f1420] text-slate-300 transition hover:border-slate-700 disabled:opacity-40"
           >
-            <ChevronRight className="h-4 w-4" />
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              onStepChange(derived.length - 1);
+            }}
+            disabled={safeIndex >= derived.length - 1}
+            title="Last step"
+            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-slate-800 bg-[#0f1420] text-slate-300 transition hover:border-slate-700 disabled:opacity-40"
+          >
+            <ChevronsRight className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {/* Scrubber */}
-        <div className="flex min-w-[160px] flex-1 items-center gap-3 px-1">
-          <input
-            type="range"
-            aria-label="Simulation step timeline"
-            min={0}
-            max={steps.length - 1}
-            value={safeIndex}
-            onChange={(e) => {
-              setIsPlaying(false);
-              onStepChange(Number.parseInt(e.target.value, 10));
-            }}
-            className="h-1.5 w-full cursor-pointer accent-cyan-400"
-          />
-        </div>
+        <input
+          type="range"
+          aria-label="Simulation step timeline"
+          min={0}
+          max={derived.length - 1}
+          value={safeIndex}
+          onChange={(e) => {
+            setIsPlaying(false);
+            onStepChange(Number.parseInt(e.target.value, 10));
+          }}
+          className="h-1.5 min-w-[120px] flex-1 cursor-pointer accent-cyan-400"
+        />
 
-        {/* Speed Selector */}
-        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#111c2e] p-1">
+        {evictionIndices.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              onStepChange(nextEvictionIndex ?? evictionIndices[0]);
+            }}
+            className="cursor-pointer rounded-md border border-slate-800 bg-[#0f1420] px-2.5 py-1.5 text-xs text-amber-300 transition hover:border-slate-700"
+          >
+            {nextEvictionIndex !== undefined
+              ? `Next eviction (#${derived[nextEvictionIndex].step.step})`
+              : `First eviction (#${derived[evictionIndices[0]].step.step})`}
+          </button>
+        )}
+
+        <div className="flex items-center gap-0.5 rounded-md border border-slate-800 bg-[#0f1420] p-0.5">
           {SPEEDS.map((s) => (
             <button
               key={s.label}
               type="button"
               onClick={() => setSpeedMs(s.ms)}
-              className={`cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition ${
+              className={`cursor-pointer rounded px-2 py-1 text-xs transition ${
                 speedMs === s.ms
-                  ? "bg-cyan-400/20 text-cyan-300"
+                  ? "bg-slate-800 text-white"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -211,18 +267,12 @@ export function PolicyStateVisualizer({
         </div>
       </div>
 
-      {/* Request Stream Pills */}
-      <div className="mt-4">
-        <div className="mb-2 flex items-center justify-between text-xs text-slate-500">
-          <span>Request Stream (click any step to inspect)</span>
-          {steps.length > maxPillsPreview && (
-            <span>
-              Showing window around step {step.step} of {steps.length}
-            </span>
-          )}
-        </div>
+      {/* Request Flow Strip */}
+      <div>
+        <p className="mb-2 text-xs text-slate-500">Request Flow</p>
         <div className="flex flex-wrap gap-1.5">
-          {visiblePills.map((s) => {
+          {visiblePills.map((item) => {
+            const s = item.step;
             const idx = s.step - 1;
             const isCurrent = idx === safeIndex;
             return (
@@ -233,15 +283,17 @@ export function PolicyStateVisualizer({
                   setIsPlaying(false);
                   onStepChange(idx);
                 }}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition ${
                   isCurrent
-                    ? "border-cyan-400 bg-cyan-400/15 font-semibold text-cyan-200 ring-1 ring-cyan-400/40"
+                    ? "border-cyan-400 bg-cyan-500/15 font-semibold text-white"
+                    : s.evictedKey
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
                     : s.hit
-                    ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400/50"
-                    : "border-slate-800 bg-[#0a1220] text-slate-300 hover:border-slate-700"
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : "border-slate-800 bg-[#0a0e17] text-slate-300 hover:border-slate-700"
                 }`}
               >
-                <span className="text-[10px] text-slate-500">#{s.step}</span>
+                <span className="text-[10px] text-slate-500">{s.step}</span>
                 <span>{s.key}</span>
               </button>
             );
@@ -249,135 +301,90 @@ export function PolicyStateVisualizer({
         </div>
       </div>
 
-      {/* Eviction & Event Callout */}
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-[#0a1220] px-4 py-3 text-xs">
-          <span className="text-slate-500">Operation at Step #{step.step}: </span>
-          {step.hit ? (
-            <span className="text-emerald-300">
-              Cache HIT on <strong className="font-mono">{step.key}</strong>.{" "}
-              {policy === "FIFO" && "Queue order stays unchanged."}
-              {policy === "LRU" &&
-                (promotedFromIndex !== null
-                  ? `Promoted from position ${promotedFromIndex + 1} to MRU tail.`
-                  : "Already at MRU tail.")}
-              {policy === "LFU" &&
-                `Frequency incremented to ×${lfuFrequencies[step.key] ?? "?"}.`}
+      {/* Cache State Frame Diagram */}
+      <div className="space-y-3 rounded-lg border border-slate-800 bg-[#0a0e17] p-4">
+        {capacity > 0 && safeIndex > 0 && prevState.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/80 pb-3 text-xs">
+            <span className="text-slate-500">Before:</span>
+            {prevState.map((k, idx) => {
+              const evicted = step.evictedKey === k;
+              const prevFreq = prevLfuFrequencies[k];
+              return (
+                <span
+                  key={`prev-${k}-${idx}`}
+                  className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                    evicted
+                      ? "border-rose-500/40 bg-rose-500/10 text-rose-300 line-through"
+                      : "border-slate-800 bg-[#111726] text-slate-300"
+                  }`}
+                >
+                  {k}
+                  {policy === "LFU" && prevFreq !== undefined
+                    ? ` (${prevFreq})`
+                    : ""}
+                </span>
+              );
+            })}
+            <ArrowDown className="mx-1 h-3.5 w-3.5 text-slate-500" />
+            <span className="text-slate-400">
+              {step.evictedKey
+                ? `evicted ${step.evictedKey}`
+                : step.hit
+                ? "hit"
+                : "miss"}
             </span>
-          ) : capacity === 0 ? (
-            <span className="text-amber-300">
-              Cache MISS on <strong className="font-mono">{step.key}</strong> (capacity is 0, nothing cached).
-            </span>
-          ) : (
-            <span className="text-rose-300">
-              Cache MISS on <strong className="font-mono">{step.key}</strong> — loaded into cache.
-            </span>
-          )}
-        </div>
-
-        <div
-          className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs ${
-            step.evictedKey
-              ? "border-orange-400/30 bg-orange-400/10 text-orange-200"
-              : "border-slate-800 bg-[#0a1220] text-slate-400"
-          }`}
-        >
-          <Trash2
-            className={`h-4 w-4 shrink-0 ${
-              step.evictedKey ? "text-orange-400" : "text-slate-600"
-            }`}
-          />
-          {step.evictedKey ? (
-            <span>
-              Evicted <strong className="font-mono text-orange-300">{step.evictedKey}</strong>{" "}
-              to make room for <strong className="font-mono">{step.key}</strong>.
-            </span>
-          ) : (
-            <span>
-              No eviction at this step.{" "}
-              {nextVictim && (
-                <>
-                  Next victim if full:{" "}
-                  <strong className="font-mono text-slate-200">{nextVictim}</strong>
-                </>
-              )}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Policy-Specific Structure Visualization */}
-      <div className="mt-5 rounded-xl border border-slate-800 bg-[#0a1220] p-4 sm:p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold uppercase tracking-wider text-slate-400">
-            {policy === "FIFO" && "FIFO Queue State"}
-            {policy === "LRU" && "LRU Doubly Linked List State"}
-            {policy === "LFU" && "LFU Frequency Buckets"}
-          </span>
-          <span className="text-slate-500">
-            Occupancy: {step.state.length} / {capacity} slots
-          </span>
-        </div>
+          </div>
+        )}
 
         {capacity === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-500">
-            Capacity is 0 — cache retains zero entries.
+          <p className="py-3 text-center text-xs text-slate-500">
+            Capacity is 0 — no cache slots available.
           </p>
         ) : step.state.length === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-500">
-            Cache is currently empty.
-          </p>
+          <p className="py-3 text-center text-xs text-slate-500">Cache empty.</p>
         ) : policy === "LFU" ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {lfuBuckets.map((bucket) => {
               const isMin = bucket.freq === minFreq;
               return (
                 <div
                   key={bucket.freq}
-                  className={`flex flex-wrap items-center gap-3 rounded-xl border p-3 ${
+                  className={`flex flex-wrap items-center gap-2.5 rounded-lg border p-3 ${
                     isMin
-                      ? "border-orange-400/30 bg-orange-400/5"
-                      : "border-slate-800 bg-[#0e1728]"
+                      ? "border-amber-500/35 bg-[#12141e]"
+                      : "border-slate-800 bg-[#0f1420]"
                   }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-md bg-purple-400/15 px-2.5 py-1 font-mono text-xs font-semibold text-purple-300">
-                      <Flame className="h-3.5 w-3.5" />
-                      Freq = {bucket.freq}
-                    </span>
+                  <span className="min-w-[84px] font-mono text-xs text-slate-300">
+                    Freq {bucket.freq}
                     {isMin && (
-                      <span className="rounded-md bg-orange-400/15 px-2 py-0.5 text-[11px] font-semibold text-orange-300">
-                        minFreq
+                      <span className="ml-1.5 text-[10px] text-amber-300">
+                        (min)
                       </span>
                     )}
-                  </div>
+                  </span>
 
                   <div className="flex flex-wrap items-center gap-2">
                     {bucket.keys.map((k, idx) => {
-                      const isVictim = isMin && idx === 0 && step.state.length >= capacity;
-                      const isActiveKey = k === step.key;
+                      const isVictim = isMin && idx === 0;
+                      const isActive = k === step.key;
                       return (
-                        <div key={`${bucket.freq}-${k}`} className="flex items-center gap-2">
-                          {idx > 0 && <ArrowRight className="h-3.5 w-3.5 text-slate-600" />}
-                          <div
-                            className={`rounded-lg border px-3 py-1.5 font-mono text-xs transition ${
-                              isActiveKey
-                                ? "border-cyan-400 bg-cyan-400/15 font-semibold text-cyan-200"
-                                : isVictim
-                                ? "border-orange-400/50 bg-orange-400/10 text-orange-200"
-                                : "border-slate-700 bg-[#111c2e] text-slate-200"
-                            }`}
-                          >
-                            <span>{k}</span>
-                            <span className="ml-1.5 text-[10px] text-purple-300">
-                              ×{bucket.freq}
+                        <div
+                          key={`${bucket.freq}-${k}`}
+                          className={`rounded-md border px-3 py-1.5 font-mono text-xs ${
+                            isActive
+                              ? "border-cyan-400 bg-cyan-500/15 font-semibold text-white"
+                              : isVictim
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                              : "border-slate-800 bg-[#141b2b] text-slate-200"
+                          }`}
+                        >
+                          {k}
+                          {isVictim && (
+                            <span className="ml-2 text-[10px] text-amber-300">
+                              victim
                             </span>
-                            {isMin && idx === 0 && (
-                              <span className="ml-1.5 text-[10px] text-orange-300">
-                                (next victim)
-                              </span>
-                            )}
-                          </div>
+                          )}
                         </div>
                       );
                     })}
@@ -387,43 +394,40 @@ export function PolicyStateVisualizer({
             })}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-md border border-orange-400/30 bg-orange-400/10 px-2 py-1 text-[11px] font-semibold text-orange-300">
-              {policy === "FIFO" ? "HEAD (Evict Next)" : "LRU (Evict Next)"}
-            </span>
+          <div className="flex flex-wrap items-stretch gap-2.5">
             {step.state.map((k, idx) => {
-              const isActiveKey = k === step.key;
+              const isActive = k === step.key;
               const isHead = idx === 0;
               return (
-                <div key={`${k}-${idx}`} className="flex items-center gap-2">
-                  {idx > 0 &&
-                    (policy === "LRU" ? (
-                      <ArrowLeftRight className="h-3.5 w-3.5 text-slate-600" />
-                    ) : (
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-600" />
-                    ))}
-                  <div
-                    className={`rounded-xl border px-3.5 py-2 font-mono text-xs transition ${
-                      isActiveKey
-                        ? "border-cyan-400 bg-cyan-400/15 font-semibold text-cyan-200"
-                        : isHead
-                        ? "border-orange-400/40 bg-orange-400/10 text-orange-200"
-                        : "border-slate-700 bg-[#111c2e] text-slate-200"
-                    }`}
-                  >
-                    <span>{k}</span>
-                    {isHead && (
-                      <span className="ml-1.5 text-[10px] text-orange-300">
-                        [0]
-                      </span>
-                    )}
-                  </div>
+                <div
+                  key={`${k}-${idx}`}
+                  className={`min-w-[92px] rounded-lg border px-3 py-2 font-mono ${
+                    isActive
+                      ? "border-cyan-400 bg-cyan-500/15 text-white"
+                      : isHead
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                      : "border-slate-800 bg-[#0f1420] text-slate-200"
+                  }`}
+                >
+                  <p className="text-[10px] text-slate-500">
+                    {isHead ? `Slot ${idx + 1} · Victim` : `Slot ${idx + 1}`}
+                  </p>
+                  <p className="mt-0.5 text-sm font-semibold">{k}</p>
                 </div>
               );
             })}
-            <span className="rounded-md border border-cyan-400/30 bg-cyan-400/10 px-2 py-1 text-[11px] font-semibold text-cyan-300">
-              {policy === "FIFO" ? "TAIL (Newest)" : "MRU (Most Recent)"}
-            </span>
+
+            {Array.from({ length: freeSlotCount }, (_, emptyIdx) => (
+              <div
+                key={`empty-${emptyIdx}`}
+                className="min-w-[84px] rounded-lg border border-dashed border-slate-800 px-3 py-2 font-mono text-slate-600"
+              >
+                <p className="text-[10px]">
+                  Slot {step.state.length + emptyIdx + 1}
+                </p>
+                <p className="mt-0.5 text-xs">Empty</p>
+              </div>
+            ))}
           </div>
         )}
       </div>

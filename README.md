@@ -62,26 +62,25 @@ CacheX solves these problems by combining mathematically verified $O(1)$ vs $O(n
 
 ## 3. Key Features
 
-- **Dashboard & Guided Onboarding (`Dashboard`)**:
-  - Live session hit ratio summary (`InsightBanner`), hit/miss proportion bar (`RatioSplitBar`), recent run hit-ratio chart, session execution log, and **4 Guided Evaluation Scenarios** (`3-Way Divergence`, `Faculty Ex 2`, `E-Commerce Flash Sale`, and `O(n) vs O(1) Benchmarks`).
+- **Dashboard (`Dashboard`)**:
+  - Live session hit-rate metrics, hit/miss ratio bars (`RatioSplitBar`), recent run hit-ratio chart, session execution log, and **4 Quick Scenarios** (`Example 1: Policy Split`, `Example 3: Hot Key Retain`, `Amazon Catalog Trace`, and `O(n) vs O(1) Benchmarks`).
 - **Interactive Cache Simulator (`Cache Simulator`)**:
-  - Run `FIFO`, `LRU`, or `LFU` using either `optimized` ($O(1)$) or `reference` ($O(n)$) engine implementations with configurable capacity ($\ge 0$) and custom SKU request sequences.
-  - **Step-by-step playback & keyboard navigation**: `Play/Pause`, `Step Back/Forward`, `Reset`, `Jump to Final Step`, `Next Eviction` jump button, `0.5x`/`1x`/`2x` speed selector, timeline scrubber, request pills with eviction markers, and `←`/`→` arrow-key controls.
-  - **Before → After Visual Inspector**: Live cumulative counters through the current step (`Running Hit Rate`, `Hits`, `Misses`, `Evictions`), explicit `Before Step #k → After Step #k` slot diffing, numbered `Slot 1..N` + `Free Slot` frames (`FIFO` queue, `LRU` doubly-linked list, `LFU` `minFreq` buckets with `×prev→×next` transition badges), plain-English step explanations, and trace filters (`All`, `Hits`, `Misses`, `Evictions`).
-  - **One-click auto-executing presets**: `3-Way Divergence` (`A, B, A, C, A, D, E, A` at `cap=2`: FIFO `12.5%` / LRU `25.0%` / LFU `37.5%`), `Faculty Ex 1` (`A, B, A, C`), `Faculty Ex 2` (`A, A, A, B, C, D`), `Faculty Exercise` (`X, Y, X, Z, X, W`), `E-Commerce Flash Sale` (`cap=3`: FIFO `10%` / LRU `20%` / LFU `30%`), and `Zero Capacity` (`cap=0`), plus a 1-click **Compare All 3 Policies** handoff.
+  - Side-by-side center workbench (setup, playback, request flow, `Before → After` slot visualizer) and sticky right-hand **Detailed Results** panel (KPIs, live `Step #k` breakdown, and filterable step log).
+  - Run `FIFO`, `LRU`, or `LFU` using either `optimized` ($O(1)$) or `reference` ($O(n)$) engine implementations with configurable capacity ($\ge 0$) and custom request sequences.
+  - **Step-by-step playback & keyboard navigation**: `Play/Pause`, `Step Back/Forward`, `Reset`, `Last Step`, `Next eviction` jump, `0.5x`/`1x`/`2x` speed selector, timeline scrubber, request chips, and `←`/`→` arrow-key controls.
+  - **One-click auto-executing presets**: `Example 1: Policy Split` (`A, B, A, C, A, D, E, A` at `cap=2`: FIFO `12.5%` / LRU `25.0%` / LFU `37.5%`), `Example 2: Recency` (`A, B, A, C, A`), `Example 3: Hot Key` (`A, A, A, B, C, D, A`), `Amazon Catalog` (`ECHO-DOT`, `FIRE-TV`, `KINDLE`, `USB-HUB`, `AIRTAG`, `WEBCAM`, `DOCK` at `cap=3`: FIFO `10%` / LRU `20%` / LFU `30%`), and `Zero Capacity` (`cap=0`), plus a 1-click **Compare All 3** handoff.
 - **Side-by-Side Policy Comparison (`Policy Comparison`)**:
-  - Evaluates `FIFO`, `LRU`, and `LFU` on identical traces via `POST /api/compare` with an automatic **Comparison Verdict** banner (explaining winners, `+pp` leads, DB lookups saved, and why short traces can tie on hit ratio while diverging internally).
-  - Displays per-policy hit/miss ratio bars, summary metrics table, Recharts bar charts, **Divergence-highlighted Step Delta** table (`Diverged` pills + `All Steps` vs `Divergences Only` filter), and asymptotic complexity reference.
+  - Evaluates `FIFO`, `LRU`, and `LFU` on identical traces via `POST /api/compare` with a concise verdict strip (`VerdictStrip`), per-policy hit/miss bars, Recharts bar charts, **Step Delta** table (`All` vs `Diverged` filter), and asymptotic complexity summary.
 - **Workload Lab & Trade-Off Proof (`Workload Lab`)**:
-  - Generates reproducible request traces across all four engine distributions (`zipfian`, `recency`, `uniform`, `sequential`) up to `1,000,000` requests with a **`Workload Takeaway`** banner and SKU skew frequency bars.
-  - Previews generated key distributions and sends traces directly to the Simulator or Policy Comparison views.
+  - Generates reproducible request traces across all four engine distributions (`zipfian`, `recency`, `uniform`, `sequential`) up to `1,000,000` requests with top-key distribution bars.
+  - Previews generated traces and sends them directly to the Simulator or Policy Comparison views.
   - One-click **Recency-Biased vs Zipfian Proof** demonstrating DB hits saved where `LRU` wins recency bursts while `LFU` wins skewed Zipfian traffic.
 - **Benchmark Analytics (`Benchmark Analytics`)**:
-  - Explores precomputed saved benchmark suites (`e1-cap100`, `e2-cap10`, `e2-cap500`, `e3-memory`, `e4-run1`, `e4-run2`, `e5-seed7`, `smoke`) with descriptive labels and recorded JVM & hardware metadata.
-  - Runs on-demand live benchmarks (`SMALL` / `MEDIUM` datasets) through `POST /api/benchmark`, paired with a dynamic **`What This Proves`** verdict banner.
-  - Interactive chart switcher between **`Latency (ms)`** (`Reference O(n)` vs `Optimized O(1)`) and **`Speedup (x)`**, plus retained heap bars, throughput (`ops/s`), CV% tooltips, and per-run allocations.
-- **Live Engine Health, Glossaries & Responsive UI**:
-  - Polls `GET /health` to verify `cachex.jar` and Java 17+ availability, gracefully handles offline/degraded backend states on desktop and mobile, and includes an in-app **Architecture & Key Output Terms** modal.
+  - Explores precomputed saved benchmark suites (`e1-cap100`, `e2-cap10`, `e2-cap500`, `e3-memory`, `e4-run1`, `e4-run2`, `e5-seed7`, `smoke`) with recorded JVM & hardware metadata.
+  - Runs on-demand live benchmarks (`SMALL` / `MEDIUM` datasets) through `POST /api/benchmark`, paired with a peak-speedup summary strip.
+  - Interactive chart switcher between **`Latency`** (`Reference O(n)` vs `Optimized O(1)`) and **`Speedup (x)`**, plus retained heap bars, throughput (`ops/s`), CV%, and per-run allocations.
+- **Backend Health Check & Responsive UI**:
+  - Checks `GET /health` quietly in the background and surfaces an alert banner if the FastAPI backend, `cachex.jar`, or Java 17+ is unavailable.
 
 ---
 
@@ -190,8 +189,8 @@ CacheX/
         ├── services/api.ts                    # Typed fetch client + ApiError handling
         ├── utils/cacheHelpers.ts              # Input parsing, presets, LFU/LRU state derivation
         └── components/
-            ├── StatusStates.tsx               # ErrorBanner, LoadingPanel, EmptyStateCard, BackendStatusBadge
-            ├── InsightComponents.tsx          # InsightBanner, RatioSplitBar plain-English outcome components
+            ├── StatusStates.tsx               # ErrorBanner, LoadingPanel, EmptyStateCard
+            ├── InsightComponents.tsx          # VerdictStrip and RatioSplitBar shared components
             ├── PolicyStateVisualizer.tsx      # Before->After playback, running counters, Slot/Bucket visualizers
             ├── DashboardView.tsx              # Overview metrics, guided scenarios, activity chart & history
             ├── SimulatorView.tsx              # Single-policy presets, summary insight, filterable trace table
@@ -420,4 +419,4 @@ npm run lint    # runs: oxlint
 |---|---|---|
 | **Role A — Algorithms & Benchmarking Engineering** | Implemented $O(n)$ reference baselines and $O(1)$ avg `FIFO`, `LRU`, `LFU` engines using linked lists & `HashMap`; built workload generators, `SimulationRunner`, `BenchmarkRunner`, `CorrectnessVerifier`, `MemoryMeter`, JMH `-prof gc` cross-check, 67 JUnit 5 tests, and the stdin/stdout JSON CLI (`cachex.jar`). | [`cachex-algorithms/`](cachex-algorithms/), [`cachex-jmh/`](cachex-jmh/) |
 | **Role B — Backend & API Engineering** | Built the stateless FastAPI service around `cachex.jar` with Pydantic v2 camelCase schemas, async `asyncio.to_thread` + semaphore subprocess bridge, HTTP error mapping, CORS support, saved `E1`–`E5` suite endpoints, Docker deployment config, and `pytest` integration tests. | [`cachex-backend/`](cachex-backend/), [`Dockerfile`](Dockerfile) |
-| **Role C — Frontend & Analytics Engineering** | Integrated the React 19 + TypeScript + Tailwind CSS v4 + Recharts dashboard with all FastAPI endpoints, built interactive step playback (`Before → After` slot diff, running counters, `←`/`→` keyboard stepping) and FIFO/LRU/LFU visualizers, 3-way divergence & faculty presets, side-by-side policy comparison with verdict banners and `Divergences Only` delta filtering, the 4-workload Workload Lab with SKU skew bars & Recency vs Zipfian proof, Saved/Live Benchmark Analytics (`Latency` vs `Speedup` toggle), and responsive mobile/desktop navigation. | [`frontend/`](frontend/) |
+| **Role C — Frontend & Analytics Engineering** | Integrated the React 19 + TypeScript + Tailwind CSS v4 + Recharts dashboard with all FastAPI endpoints, built the center-flow / right-results simulator layout (`Before → After` slot diff, running counters, `←`/`→` stepping) and FIFO/LRU/LFU visualizers, Example 1–3 & Amazon Catalog presets, side-by-side policy comparison with `Diverged` delta filtering, Workload Lab with skew bars & Recency vs Zipfian proof, and Saved/Live Benchmark Analytics (`Latency` vs `Speedup` toggle). | [`frontend/`](frontend/) |

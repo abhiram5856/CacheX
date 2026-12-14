@@ -3,6 +3,6 @@
 **/.pytest_cache
 **/.venv
 **/node_modules
-cachex-frontend
+frontend
 cachex-jmh
 cachex-algorithms/target

@@ -1,9 +1,24 @@
+import type { CSSProperties } from "react";
 import type {
   BenchmarkRow,
   PolicyName,
   StepRecord,
   WorkloadType,
 } from "../types/cachex";
+
+export const CHART_TOOLTIP_STYLE: CSSProperties = {
+  backgroundColor: "#0c1425",
+  borderColor: "#1e293b",
+  borderRadius: "0.75rem",
+  color: "#f1f5f9",
+  fontSize: "12px",
+  boxShadow: "0 12px 30px rgba(2, 6, 23, 0.55)",
+};
+
+export const AXIS_TICK_STYLE = {
+  fill: "#94a3b8",
+  fontSize: 11.5,
+};
 
 export interface PolicyMeta {
   id: PolicyName;
@@ -72,45 +87,55 @@ export interface PresetSequence {
 
 export const PRESET_SEQUENCES: PresetSequence[] = [
   {
-    id: "faculty-ex1",
-    label: "Faculty Ex 1",
+    id: "example-split",
+    label: "Example 1: Policy Split",
     badge: "cap=2",
     capacity: 2,
-    requests: ["A", "B", "A", "C"],
-    note: "FIFO evicts A on C, whereas LRU promotes A on hit and evicts B.",
+    requests: ["A", "B", "A", "C", "A", "D", "E", "A"],
+    note: "All 3 policies separate cleanly: FIFO 12.5% (1H), LRU 25.0% (2H), LFU 37.5% (3H).",
   },
   {
-    id: "faculty-ex2",
-    label: "Faculty Ex 2",
+    id: "example-recency",
+    label: "Example 2: Recency",
     badge: "cap=2",
     capacity: 2,
-    requests: ["A", "A", "A", "B", "C", "D"],
-    note: "LRU evicts A then B; LFU retains hot key A (freq 3) and evicts B then C.",
+    requests: ["A", "B", "A", "C", "A"],
+    note: "FIFO evicts A on C (20.0%), while LRU and LFU keep A alive for a hit (40.0%).",
   },
   {
-    id: "faculty-exercise",
-    label: "Faculty Exercise",
+    id: "example-frequency",
+    label: "Example 3: Hot Key",
     badge: "cap=2",
     capacity: 2,
-    requests: ["X", "Y", "X", "Z", "X", "W"],
-    note: "Both LRU & LFU achieve 2 hits, 4 misses, 2 evictions with X surviving.",
+    requests: ["A", "A", "A", "B", "C", "D", "A"],
+    note: "FIFO and LRU drop hot key A (28.6%), whereas LFU preserves A (freq 3) to hit 42.9%.",
   },
   {
-    id: "flash-sale",
-    label: "E-Commerce Flash Sale",
+    id: "amazon-catalog",
+    label: "Amazon Catalog",
     badge: "cap=3",
     capacity: 3,
     requests: [
-      "SKU-PHONE",
-      "SKU-PHONE",
-      "SKU-PHONE",
-      "SKU-CASE",
-      "SKU-CABLE",
-      "SKU-CHARGER",
-      "SKU-CABLE",
-      "SKU-EARBUDS",
+      "ECHO-DOT",
+      "FIRE-TV",
+      "ECHO-DOT",
+      "KINDLE",
+      "USB-HUB",
+      "ECHO-DOT",
+      "AIRTAG",
+      "WEBCAM",
+      "DOCK",
+      "ECHO-DOT",
     ],
-    note: "Simulates high-frequency flagship SKU queries alongside bursty accessories.",
+    note: "Amazon product catalog query trace: FIFO 10.0% (1H), LRU 20.0% (2H), LFU 30.0% (3H).",
+  },
+  {
+    id: "zero-capacity",
+    label: "Zero Capacity",
+    badge: "cap=0",
+    capacity: 0,
+    requests: ["ASIN-B01", "ASIN-B01", "ASIN-B02"],
+    note: "Capacity 0 stores nothing: 0% hits and 0 evictions.",
   },
 ];
 
@@ -166,18 +191,25 @@ export const SUITE_DESCRIPTIONS: Record<string, string> = {
   smoke: "Smoke Suite: Quick SMALL validation across all 4 workloads",
 };
 
+export function parseStrictInt(
+  raw: string,
+  allowNegative = false
+): number | null {
+  const trimmed = raw.trim();
+  const pattern = allowNegative ? /^-?\d+$/ : /^\d+$/;
+  if (!pattern.test(trimmed)) return null;
+  const value = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
 export function parseCapacityAndRequests(
   capacityRaw: string,
   sequenceRaw: string,
   options?: { requireStepsLimit?: boolean }
 ): { capacity: number; requests: string[] } | { error: string } {
-  const trimmedCap = capacityRaw.trim();
-  if (!/^\d+$/.test(trimmedCap)) {
+  const capacity = parseStrictInt(capacityRaw);
+  if (capacity === null || capacity < 0) {
     return { error: "Please enter a non-negative integer capacity (0 or greater)." };
-  }
-  const capacity = Number.parseInt(trimmedCap, 10);
-  if (!Number.isSafeInteger(capacity) || capacity < 0) {
-    return { error: "Cache capacity must be 0 or greater." };
   }
 
   // Support comma, semicolon, newline, or whitespace separation
@@ -211,15 +243,20 @@ export interface LfuBucket {
 export interface DerivedStepInfo {
   step: StepRecord;
   prevState: string[];
+  prevLfuFrequencies: Record<string, number>;
   promotedFromIndex: number | null;
   lfuFrequencies: Record<string, number>;
   lfuBuckets: LfuBucket[];
   minFreq: number | null;
+  hitsSoFar: number;
+  missesSoFar: number;
+  evictionsSoFar: number;
+  hitRatioSoFar: number;
 }
 
 /**
  * Replays StepRecord[] returned by the Java engine to derive exact LFU frequencies,
- * minFreq buckets, and LRU promotion metadata without modifying backend schemas.
+ * minFreq buckets, LRU promotion metadata, and cumulative counters per step.
  */
 export function deriveStepsMetadata(
   steps: StepRecord[],
@@ -227,11 +264,21 @@ export function deriveStepsMetadata(
 ): DerivedStepInfo[] {
   const freqMap = new Map<string, number>();
   let prevState: string[] = [];
+  let prevLfuFrequencies: Record<string, number> = {};
+  let hitsSoFar = 0;
+  let missesSoFar = 0;
+  let evictionsSoFar = 0;
 
   return steps.map((step) => {
     const stateSet = new Set(step.state);
 
+    if (step.hit) {
+      hitsSoFar++;
+    } else {
+      missesSoFar++;
+    }
     if (step.evictedKey !== null) {
+      evictionsSoFar++;
       freqMap.delete(step.evictedKey);
     }
 
@@ -281,13 +328,19 @@ export function deriveStepsMetadata(
     const info: DerivedStepInfo = {
       step,
       prevState,
+      prevLfuFrequencies,
       promotedFromIndex,
       lfuFrequencies,
       lfuBuckets,
       minFreq,
+      hitsSoFar,
+      missesSoFar,
+      evictionsSoFar,
+      hitRatioSoFar: step.step > 0 ? hitsSoFar / step.step : 0,
     };
 
     prevState = step.state;
+    prevLfuFrequencies = lfuFrequencies;
     return info;
   });
 }

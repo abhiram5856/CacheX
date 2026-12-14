@@ -6,7 +6,6 @@ import {
   Play,
   Scale,
   Shuffle,
-  Trophy,
 } from "lucide-react";
 import {
   Bar,
@@ -31,10 +30,14 @@ import type {
   WorkloadType,
 } from "../types/cachex";
 import {
+  AXIS_TICK_STYLE,
+  CHART_TOOLTIP_STYLE,
   POLICIES,
   WORKLOAD_CATALOG,
   formatHitRatio,
+  parseStrictInt,
 } from "../utils/cacheHelpers";
+import { RatioSplitBar, VerdictStrip } from "./InsightComponents";
 import { EmptyStateCard, ErrorBanner, LoadingPanel } from "./StatusStates";
 
 interface WorkloadLabViewProps {
@@ -90,20 +93,20 @@ export function WorkloadLabView({
         window?: number;
       }
     | { error: string } {
-    const numRequests = Number.parseInt(numRequestsInput, 10);
-    if (Number.isNaN(numRequests) || numRequests < 0 || numRequests > 1_000_000) {
+    const numRequests = parseStrictInt(numRequestsInput);
+    if (numRequests === null || numRequests < 0 || numRequests > 1_000_000) {
       return { error: "Number of requests must be between 0 and 1,000,000." };
     }
-    const universeSize = Number.parseInt(universeSizeInput, 10);
-    if (Number.isNaN(universeSize) || universeSize < 1) {
+    const universeSize = parseStrictInt(universeSizeInput);
+    if (universeSize === null || universeSize < 1) {
       return { error: "Universe size must be at least 1." };
     }
-    const capacity = Number.parseInt(capacityInput, 10);
-    if (Number.isNaN(capacity) || capacity < 0) {
+    const capacity = parseStrictInt(capacityInput);
+    if (capacity === null || capacity < 0) {
       return { error: "Cache capacity must be 0 or greater." };
     }
-    const seed = Number.parseInt(seedInput, 10);
-    if (Number.isNaN(seed)) {
+    const seed = parseStrictInt(seedInput, true);
+    if (seed === null) {
       return { error: "Seed must be a valid integer." };
     }
 
@@ -127,10 +130,11 @@ export function WorkloadLabView({
       ) {
         return { error: "Repeat probability must be between 0 and 1." };
       }
-      windowVal = Number.parseInt(windowInput, 10);
-      if (Number.isNaN(windowVal) || windowVal < 1) {
+      const parsedWindow = parseStrictInt(windowInput);
+      if (parsedWindow === null || parsedWindow < 1) {
         return { error: "Recency window must be at least 1." };
       }
+      windowVal = parsedWindow;
     }
 
     return {
@@ -205,7 +209,7 @@ export function WorkloadLabView({
     }
     if (parsed.numRequests > 50_000) {
       setError(
-        "Trace preview generates raw request arrays in memory; use <= 50,000 requests for trace preview, or click Simulate Workload for up to 1,000,000."
+        "Trace preview allows up to 50,000 requests. Use Generate & Compare for up to 1,000,000."
       );
       return;
     }
@@ -248,7 +252,7 @@ export function WorkloadLabView({
           window: 10,
           capacity: 100,
           algorithms: ["FIFO", "LRU", "LFU"],
-          implementation: "optimized",
+          implementation,
         }),
         simulateWorkload({
           type: "zipfian",
@@ -258,7 +262,7 @@ export function WorkloadLabView({
           skew: 1.0,
           capacity: 100,
           algorithms: ["FIFO", "LRU", "LFU"],
-          implementation: "optimized",
+          implementation,
         }),
       ]);
       setTradeOffProof({ recency, zipfian });
@@ -343,48 +347,45 @@ export function WorkloadLabView({
     return (lfu - lru) * 100;
   }, [tradeOffProof]);
 
+  const simVerdict = useMemo(() => {
+    if (!simResult || simResult.results.length === 0) return null;
+    const sorted = [...simResult.results].sort(
+      (a, b) => b.stats.hitRatio - a.stats.hitRatio
+    );
+    const best = sorted[0];
+    const runner = sorted[1];
+    const worst = sorted[sorted.length - 1];
+    if (best.stats.hitRatio === 0) {
+      return {
+        tone: "warn" as const,
+        title: "0.00% hit ratio",
+        detail: `No reuse within capacity ${simResult.capacity} across ${simResult.numRequests.toLocaleString()} requests`,
+      };
+    }
+    const leadPp = runner ? (best.stats.hitRatio - runner.stats.hitRatio) * 100 : 0;
+    const saved = best.stats.hits - worst.stats.hits;
+    return {
+      tone: "success" as const,
+      title: `${best.algorithm} leads at ${formatHitRatio(best.stats.hitRatio)}`,
+      detail: `${leadPp > 0.05 ? `+${leadPp.toFixed(2)} pp over ${runner.algorithm}, ` : ""}${saved.toLocaleString()} more hits than ${worst.algorithm}`,
+    };
+  }, [simResult]);
+
   const isAnyLoading = simLoading || genLoading || proofLoading;
 
   return (
     <>
-      {/* Header */}
-      <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Workload Lab
-          </h2>
-          <p className="mt-2 text-sm text-slate-400">
-            Generate reproducible e-commerce SKU workloads (Uniform, Zipfian,
-            Recency-Biased, Sequential) and prove policy trade-offs.
-          </p>
-        </div>
+      <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
+        <h2 className="text-sm font-semibold text-slate-200">
+          Workload Generator &amp; Comparison
+        </h2>
 
-        <div className="flex items-center gap-2 rounded-lg border border-cyan-400/25 bg-cyan-400/10 px-4 py-2.5 text-xs font-medium text-cyan-300">
-          <FlaskConical className="h-4 w-4 shrink-0" />
-          /api/workload &amp; /api/simulate-workload
-        </div>
-      </section>
-
-      {/* Workload Generator & Simulation Config */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <form onSubmit={handleSimulateWorkload} className="mt-4 space-y-4">
           <div>
-            <h3 className="font-semibold">Workload Configuration</h3>
-            <p className="mt-1 text-xs text-slate-500">
-              All 4 generator models provided by{" "}
-              <code className="text-cyan-300">cachex.jar</code> (up to
-              1,000,000 requests).
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleSimulateWorkload} className="mt-6 space-y-6">
-          {/* Workload Type Selector */}
-          <div>
-            <span className="block text-sm font-medium text-slate-300">
-              Workload Distribution
+            <span className="block text-xs font-medium text-slate-400">
+              Distribution
             </span>
-            <div className="mt-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="mt-1.5 grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
               {WORKLOAD_CATALOG.map((item) => {
                 const selected = workloadType === item.id;
                 return (
@@ -392,33 +393,32 @@ export function WorkloadLabView({
                     key={item.id}
                     type="button"
                     onClick={() => setWorkloadType(item.id)}
-                    className={`cursor-pointer rounded-xl border p-3.5 text-left transition ${
+                    className={`cursor-pointer rounded-lg border p-3 text-left transition ${
                       selected
-                        ? "border-cyan-400/50 bg-cyan-400/10 text-cyan-200"
-                        : "border-slate-800 bg-[#0a1220] text-slate-300 hover:border-slate-700"
+                        ? "border-cyan-500/50 bg-cyan-500/10 text-slate-100"
+                        : "border-slate-800 bg-[#0a0e17] text-slate-300 hover:border-slate-700"
                     }`}
                   >
-                    <p className="text-sm font-semibold">{item.shortLabel}</p>
-                    <p className="mt-1 text-xs text-slate-400">
+                    <p className="text-xs font-semibold">{item.shortLabel}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
                       {item.expectedWinner}
                     </p>
                   </button>
                 );
               })}
             </div>
-            <p className="mt-2 text-xs text-slate-400">
+            <p className="mt-2 text-xs text-slate-500">
               {activeCatalogMeta.description}
             </p>
           </div>
 
-          {/* Numeric Inputs */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
             <div>
               <label
                 htmlFor="wl-num-requests"
-                className="block text-xs font-medium text-slate-300"
+                className="block text-xs font-medium text-slate-400"
               >
-                Requests (0–1,000,000)
+                Requests (0-1,000,000)
               </label>
               <input
                 id="wl-num-requests"
@@ -427,16 +427,16 @@ export function WorkloadLabView({
                 max={1_000_000}
                 value={numRequestsInput}
                 onChange={(e) => setNumRequestsInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-3.5 py-2.5 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
               />
             </div>
 
             <div>
               <label
                 htmlFor="wl-universe"
-                className="block text-xs font-medium text-slate-300"
+                className="block text-xs font-medium text-slate-400"
               >
-                Universe Size (SKUs)
+                Universe Size
               </label>
               <input
                 id="wl-universe"
@@ -444,16 +444,16 @@ export function WorkloadLabView({
                 min={1}
                 value={universeSizeInput}
                 onChange={(e) => setUniverseSizeInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-3.5 py-2.5 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
               />
             </div>
 
             <div>
               <label
                 htmlFor="wl-capacity"
-                className="block text-xs font-medium text-slate-300"
+                className="block text-xs font-medium text-slate-400"
               >
-                Cache Capacity (&ge; 0)
+                Capacity (&ge; 0)
               </label>
               <input
                 id="wl-capacity"
@@ -461,40 +461,40 @@ export function WorkloadLabView({
                 min={0}
                 value={capacityInput}
                 onChange={(e) => setCapacityInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-3.5 py-2.5 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
               />
             </div>
 
             <div>
               <label
                 htmlFor="wl-seed"
-                className="block text-xs font-medium text-slate-300"
+                className="block text-xs font-medium text-slate-400"
               >
-                Random Seed
+                Seed
               </label>
               <input
                 id="wl-seed"
                 type="number"
                 value={seedInput}
                 onChange={(e) => setSeedInput(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0a1220] px-3.5 py-2.5 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-2 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
               />
             </div>
 
             <div>
-              <span className="block text-xs font-medium text-slate-300">
-                Implementation
+              <span className="block text-xs font-medium text-slate-400">
+                Mode
               </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 {(["optimized", "reference"] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => setImplementation(mode)}
-                    className={`cursor-pointer rounded-xl border px-2.5 py-2.5 text-xs font-semibold capitalize transition ${
+                    className={`cursor-pointer rounded-lg border px-2 py-2 text-xs font-medium capitalize transition ${
                       implementation === mode
-                        ? "border-cyan-400/40 bg-cyan-400/10 text-cyan-300"
-                        : "border-slate-800 bg-[#0a1220] text-slate-300 hover:border-slate-700"
+                        ? "border-cyan-500/50 bg-cyan-500/10 text-cyan-300"
+                        : "border-slate-800 bg-[#0a0e17] text-slate-400 hover:text-slate-200"
                     }`}
                   >
                     {mode}
@@ -504,15 +504,14 @@ export function WorkloadLabView({
             </div>
           </div>
 
-          {/* Workload-specific parameters */}
           {workloadType === "zipfian" && (
-            <div className="grid gap-4 rounded-xl border border-slate-800 bg-[#0a1220] p-4 sm:grid-cols-2">
+            <div className="grid gap-3 rounded-lg border border-slate-800 bg-[#0a0e17] p-3.5 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor="wl-skew"
-                  className="block text-xs font-medium text-slate-300"
+                  className="block text-xs font-medium text-slate-400"
                 >
-                  Zipfian Skew Exponent (&ge; 0, default 1.0)
+                  Zipfian Skew (&ge; 0)
                 </label>
                 <input
                   id="wl-skew"
@@ -521,24 +520,23 @@ export function WorkloadLabView({
                   min={0}
                   value={skewInput}
                   onChange={(e) => setSkewInput(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0e1728] px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                  className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0f1420] px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
                 />
               </div>
-              <p className="self-center text-xs text-slate-400">
-                Higher skew concentrates more traffic on top-ranked SKUs,
-                amplifying LFU&apos;s advantage over FIFO and LRU.
+              <p className="self-center text-xs text-slate-500">
+                Higher skew concentrates requests on top keys.
               </p>
             </div>
           )}
 
           {workloadType === "recency" && (
-            <div className="grid gap-4 rounded-xl border border-slate-800 bg-[#0a1220] p-4 sm:grid-cols-2">
+            <div className="grid gap-3 rounded-lg border border-slate-800 bg-[#0a0e17] p-3.5 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor="wl-repeat-prob"
-                  className="block text-xs font-medium text-slate-300"
+                  className="block text-xs font-medium text-slate-400"
                 >
-                  Repeat Probability (0–1, default 0.7)
+                  Repeat Probability (0-1)
                 </label>
                 <input
                   id="wl-repeat-prob"
@@ -548,15 +546,15 @@ export function WorkloadLabView({
                   max={1}
                   value={repeatProbInput}
                   onChange={(e) => setRepeatProbInput(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0e1728] px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                  className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0f1420] px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
                 />
               </div>
               <div>
                 <label
                   htmlFor="wl-window"
-                  className="block text-xs font-medium text-slate-300"
+                  className="block text-xs font-medium text-slate-400"
                 >
-                  Recency Window (&ge; 1, default 10)
+                  Recency Window (&ge; 1)
                 </label>
                 <input
                   id="wl-window"
@@ -564,7 +562,7 @@ export function WorkloadLabView({
                   min={1}
                   value={windowInput}
                   onChange={(e) => setWindowInput(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-800 bg-[#0e1728] px-3.5 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400/60"
+                  className="mt-1.5 w-full rounded-lg border border-slate-800 bg-[#0f1420] px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-cyan-500/60"
                 />
               </div>
             </div>
@@ -577,121 +575,115 @@ export function WorkloadLabView({
             />
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="submit"
               disabled={isAnyLoading}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-cyan-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-60"
             >
               {simLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Play className="h-4 w-4" />
+                <Play className="h-3.5 w-3.5" />
               )}
-              {simLoading
-                ? "Running Workload..."
-                : "Generate & Compare Policies"}
+              {simLoading ? "Running..." : "Generate & Compare"}
             </button>
 
             <button
               type="button"
               onClick={() => void handleGenerateTrace()}
               disabled={isAnyLoading}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-700 bg-[#111c2e] px-5 py-2.5 text-sm font-medium text-slate-200 transition hover:border-slate-600 disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0a0e17] px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:border-slate-700 disabled:opacity-60"
             >
               {genLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Shuffle className="h-4 w-4 text-cyan-400" />
+                <Shuffle className="h-3.5 w-3.5 text-slate-400" />
               )}
-              {genLoading ? "Generating..." : "Preview Generated Trace"}
+              {genLoading ? "Generating..." : "Preview Trace"}
             </button>
           </div>
         </form>
       </section>
 
-      {simLoading && (
-        <LoadingPanel
-          title="Simulating workload across FIFO, LRU, and LFU..."
-          description="Calling /api/simulate-workload to generate the trace and evaluate all three policies."
-        />
-      )}
+      {simLoading && <LoadingPanel title="Simulating workload..." />}
 
-      {/* Workload Simulation Results */}
       {!simLoading && (
-        <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-semibold">
-                Workload Policy Comparison Results
+              <h3 className="text-sm font-semibold text-slate-200">
+                Workload Results
               </h3>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 {simResult
-                  ? `${simResult.workloadDescription} • capacity=${simResult.capacity} • ${simResult.implementation}`
-                  : "Click Generate & Compare Policies above to evaluate FIFO, LRU, and LFU on this workload."}
+                  ? `${simResult.workloadDescription} · cap ${simResult.capacity} · ${simResult.implementation}`
+                  : "Run Generate & Compare above."}
               </p>
             </div>
             {simResult && (
-              <span className="rounded-lg border border-slate-800 bg-[#111c2e] px-3 py-1.5 text-xs text-cyan-300">
-                {simResult.numRequests.toLocaleString()} requests simulated
+              <span className="text-xs tabular-nums text-slate-400">
+                {simResult.numRequests.toLocaleString()} requests
               </span>
             )}
           </div>
 
           {simResult ? (
-            <div className="mt-6 space-y-6">
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead className="bg-[#111c2e] text-xs uppercase tracking-wider text-slate-400">
+            <div className="mt-4 space-y-5">
+              {simVerdict && (
+                <VerdictStrip
+                  tone={simVerdict.tone}
+                  title={simVerdict.title}
+                  detail={simVerdict.detail}
+                />
+              )}
+
+              <div className="overflow-x-auto rounded-lg border border-slate-800/80">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-[#0a0e17] uppercase tracking-wider text-slate-500">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Policy</th>
-                      <th className="px-4 py-3 font-medium">Hit Ratio</th>
-                      <th className="px-4 py-3 font-medium">Hits</th>
-                      <th className="px-4 py-3 font-medium">Misses</th>
-                      <th className="px-4 py-3 font-medium">Evictions</th>
+                      <th className="px-4 py-2.5 font-medium">Policy</th>
+                      <th className="px-4 py-2.5 font-medium">Hit vs Miss</th>
+                      <th className="px-4 py-2.5 font-medium">Hits</th>
+                      <th className="px-4 py-2.5 font-medium">Misses</th>
+                      <th className="px-4 py-2.5 font-medium">Evictions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800 bg-[#0a1220]">
+                  <tbody className="divide-y divide-slate-800/80 bg-[#0c101a] tabular-nums">
                     {simResult.results.map((res) => {
                       const bestRatio = Math.max(
                         ...simResult.results.map((r) => r.stats.hitRatio)
                       );
                       const isWinner =
                         bestRatio > 0 && res.stats.hitRatio === bestRatio;
-                      const meta = POLICIES.find(
-                        (p) => p.id === res.algorithm
-                      );
                       return (
                         <tr
                           key={res.algorithm}
-                          className="hover:bg-[#111c2e]/60"
+                          className="hover:bg-slate-800/30"
                         >
-                          <td className="px-4 py-3 font-semibold text-slate-100">
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className={`h-2.5 w-2.5 rounded-full ${
-                                  meta?.accentBar ?? "bg-cyan-400"
-                                }`}
-                              />
-                              <span>{res.algorithm}</span>
-                              {isWinner && (
-                                <span className="inline-flex items-center gap-1 rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                                  <Trophy className="h-3 w-3" />
-                                  Winner
-                                </span>
-                              )}
-                            </div>
+                          <td className="px-4 py-2.5 font-medium text-slate-100">
+                            <span>{res.algorithm}</span>
+                            {isWinner && (
+                              <span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                Top
+                              </span>
+                            )}
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs font-semibold text-cyan-300">
-                            {formatHitRatio(res.stats.hitRatio)}
+                          <td className="min-w-[200px] px-4 py-2.5">
+                            <RatioSplitBar
+                              hitRatio={res.stats.hitRatio}
+                              hits={res.stats.hits}
+                              misses={res.stats.misses}
+                              heightClass="h-1.5"
+                            />
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-emerald-400">
+                          <td className="px-4 py-2.5 font-mono text-emerald-400">
                             {res.stats.hits.toLocaleString()}
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-rose-400">
+                          <td className="px-4 py-2.5 font-mono text-rose-400">
                             {res.stats.misses.toLocaleString()}
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-orange-400">
+                          <td className="px-4 py-2.5 font-mono text-amber-400">
                             {res.stats.evictions.toLocaleString()}
                           </td>
                         </tr>
@@ -701,88 +693,71 @@ export function WorkloadLabView({
                 </table>
               </div>
 
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-                  <h4 className="text-sm font-medium text-slate-300">
-                    Hit Ratio (%) by Policy
-                  </h4>
-                  <div className="mt-4 h-64 w-full">
+              <div className="grid gap-5 lg:grid-cols-2">
+                <div className="rounded-lg border border-slate-800/80 bg-[#0a0e17] p-4">
+                  <p className="text-xs text-slate-400">Hit Ratio (%)</p>
+                  <div className="mt-3 h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={simChartData}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis
                           dataKey="policy"
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
+                          stroke="#64748b"
+                          tick={AXIS_TICK_STYLE}
                         />
                         <YAxis
                           domain={[0, 100]}
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
+                          stroke="#64748b"
+                          tick={AXIS_TICK_STYLE}
                           unit="%"
                         />
                         <Tooltip
-                          contentStyle={{
-                            backgroundColor: "#0e1728",
-                            borderColor: "#1e293b",
-                            borderRadius: "0.75rem",
-                            color: "#f1f5f9",
-                          }}
+                          contentStyle={CHART_TOOLTIP_STYLE}
                           formatter={(value) => [`${value}%`, "Hit Ratio"]}
                         />
                         <Bar
                           dataKey="hitRate"
                           fill="#22d3ee"
-                          radius={[6, 6, 0, 0]}
-                          maxBarSize={56}
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={48}
                         />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-                  <h4 className="text-sm font-medium text-slate-300">
-                    Hits vs Misses vs Evictions
-                  </h4>
-                  <div className="mt-4 h-64 w-full">
+                <div className="rounded-lg border border-slate-800/80 bg-[#0a0e17] p-4">
+                  <p className="text-xs text-slate-400">
+                    Hits / Misses / Evictions
+                  </p>
+                  <div className="mt-3 h-56 w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={simChartData}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis
                           dataKey="policy"
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
+                          stroke="#64748b"
+                          tick={AXIS_TICK_STYLE}
                         />
-                        <YAxis
-                          stroke="#94a3b8"
-                          tick={{ fill: "#94a3b8", fontSize: 12 }}
-                        />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: "#0e1728",
-                            borderColor: "#1e293b",
-                            borderRadius: "0.75rem",
-                            color: "#f1f5f9",
-                          }}
-                        />
+                        <YAxis stroke="#64748b" tick={AXIS_TICK_STYLE} />
+                        <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
                         <Legend
-                          wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }}
+                          wrapperStyle={{ fontSize: "11.5px", color: "#94a3b8" }}
                         />
                         <Bar
                           dataKey="Hits"
                           fill="#34d399"
-                          radius={[4, 4, 0, 0]}
+                          radius={[3, 3, 0, 0]}
                         />
                         <Bar
                           dataKey="Misses"
                           fill="#fb7185"
-                          radius={[4, 4, 0, 0]}
+                          radius={[3, 3, 0, 0]}
                         />
                         <Bar
                           dataKey="Evictions"
-                          fill="#fb923c"
-                          radius={[4, 4, 0, 0]}
+                          fill="#fbbf24"
+                          radius={[3, 3, 0, 0]}
                         />
                       </BarChart>
                     </ResponsiveContainer>
@@ -791,71 +766,73 @@ export function WorkloadLabView({
               </div>
             </div>
           ) : (
-            <div className="mt-6">
+            <div className="mt-4">
               <EmptyStateCard
                 icon={FlaskConical}
-                title="No workload simulation yet"
-                description="Select Uniform, Zipfian, Recency-Biased, or Sequential above and click Generate & Compare Policies."
-                minHeightClass="min-h-44"
+                title="No workload results yet"
+                description="Select a distribution above and click Generate & Compare."
+                minHeightClass="min-h-36"
               />
             </div>
           )}
         </section>
       )}
 
-      {/* Generated Trace Preview (from /api/workload) */}
       {generatedTrace && (
-        <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
+        <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-semibold">Generated Workload Trace</h3>
-              <p className="mt-1 text-xs text-slate-400">
-                {generatedTrace.description} &bull;{" "}
-                {generatedTrace.requests.length.toLocaleString()} keys generated
-                via <code className="text-cyan-300">/api/workload</code>
+              <h3 className="text-sm font-semibold text-slate-200">
+                Generated Trace
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {generatedTrace.description} ·{" "}
+                {generatedTrace.requests.length.toLocaleString()} keys
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const cap = parseStrictInt(capacityInput);
                   onSendToSimulator(
                     generatedTrace.requests.join(", "),
-                    Number.parseInt(capacityInput, 10) || 10
-                  )
-                }
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-3 py-1.5 text-xs font-medium text-cyan-300 transition hover:bg-cyan-400/20"
+                    cap !== null && cap >= 0 ? cap : 10
+                  );
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-1.5 text-xs text-cyan-300 transition hover:border-slate-700"
               >
-                Send to Simulator
-                <ArrowRight className="h-3.5 w-3.5" />
+                Open in Simulator
+                <ArrowRight className="h-3 w-3" />
               </button>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const cap = parseStrictInt(capacityInput);
                   onSendToComparison(
                     generatedTrace.requests.join(", "),
-                    Number.parseInt(capacityInput, 10) || 10
-                  )
-                }
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111c2e] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600"
+                    cap !== null && cap >= 0 ? cap : 10
+                  );
+                }}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-800 bg-[#0a0e17] px-3 py-1.5 text-xs text-slate-200 transition hover:border-slate-700"
               >
-                Send to Policy Comparison
-                <ArrowRight className="h-3.5 w-3.5" />
+                Compare Policies
+                <ArrowRight className="h-3 w-3" />
               </button>
             </div>
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
-            <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4 lg:col-span-2">
-              <p className="mb-2 text-xs font-medium text-slate-400">
+            <div className="rounded-lg border border-slate-800 bg-[#0a0e17] p-4 lg:col-span-2">
+              <p className="mb-2 text-xs text-slate-500">
                 Sample Sequence (first{" "}
                 {Math.min(80, generatedTrace.requests.length)} keys)
               </p>
-              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+              <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto">
                 {generatedTrace.requests.slice(0, 80).map((key, idx) => (
                   <span
                     key={`${idx}-${key}`}
-                    className="rounded-md border border-slate-800 bg-[#111c2e] px-2 py-0.5 font-mono text-xs text-slate-300"
+                    className="rounded border border-slate-800 bg-[#111726] px-2 py-0.5 font-mono text-[11px] text-slate-300"
                   >
                     {key}
                   </span>
@@ -863,44 +840,52 @@ export function WorkloadLabView({
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-              <p className="mb-2 text-xs font-medium text-slate-400">
+            <div className="rounded-lg border border-slate-800 bg-[#0a0e17] p-4">
+              <p className="mb-2.5 text-xs text-slate-500">
                 Top Repeated Keys
               </p>
-              <div className="space-y-2">
-                {topKeysFrequency.map((item) => (
-                  <div
-                    key={item.key}
-                    className="flex items-center justify-between text-xs"
-                  >
-                    <span className="font-mono text-cyan-300">{item.key}</span>
-                    <span className="text-slate-400">
-                      {item.count.toLocaleString()} ({item.share.toFixed(1)}%)
-                    </span>
-                  </div>
-                ))}
+              <div className="space-y-2 tabular-nums">
+                {topKeysFrequency.map((item) => {
+                  const maxShare = Math.max(
+                    ...topKeysFrequency.map((x) => x.share),
+                    1
+                  );
+                  const barPct = Math.max(4, (item.share / maxShare) * 100);
+                  return (
+                    <div key={item.key} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-mono text-slate-200">
+                          {item.key}
+                        </span>
+                        <span className="text-slate-400">
+                          {item.count.toLocaleString()} ({item.share.toFixed(1)}
+                          %)
+                        </span>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          style={{ width: `${barPct}%` }}
+                          className="h-full rounded-full bg-cyan-400"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
         </section>
       )}
 
-      {/* Required Trade-Off Proof: Recency-Biased vs Zipfian */}
-      <section className="rounded-2xl border border-slate-800 bg-[#0e1728] p-6">
+      {/* Policy Trade-Off Proof */}
+      <section className="rounded-xl border border-slate-800/80 bg-[#0f1420] p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
-              <Scale className="h-5 w-5 text-cyan-400" />
-              <h3 className="font-semibold">
-                Policy Trade-Off Proof: Recency-Biased vs Zipfian
-              </h3>
-            </div>
-            <p className="mt-1 text-xs text-slate-400">
-              Runs both <strong className="text-slate-200">Recency-Biased</strong>{" "}
-              and <strong className="text-slate-200">Zipfian</strong> (10,000
-              requests, universe=1,000, capacity=100, seed=42) via{" "}
-              <code className="text-cyan-300">/api/simulate-workload</code> to
-              prove no single policy wins every workload.
+            <h3 className="text-sm font-semibold text-slate-200">
+              Trade-Off Proof: Recency-Biased vs Zipfian
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              10,000 requests · universe 1,000 · capacity 100 · seed 42
             </p>
           </div>
 
@@ -908,75 +893,66 @@ export function WorkloadLabView({
             type="button"
             onClick={() => void handleRunTradeOffProof()}
             disabled={isAnyLoading}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-400/15 px-4 py-2.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-400/25 disabled:opacity-60"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0a0e17] px-3.5 py-2 text-xs font-medium text-slate-100 transition hover:border-slate-600 disabled:opacity-60"
           >
             {proofLoading ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Scale className="h-4 w-4" />
+              <Scale className="h-3.5 w-3.5 text-cyan-400" />
             )}
-            {proofLoading
-              ? "Running Proof..."
-              : "Run Recency vs Zipfian Proof"}
+            {proofLoading ? "Running..." : "Run Trade-Off Proof"}
           </button>
         </div>
 
         {proofLoading && (
-          <div className="mt-6">
-            <LoadingPanel
-              title="Running side-by-side Recency-Biased & Zipfian simulations..."
-              description="Comparing FIFO, LRU, and LFU across 10,000 requests per workload."
-            />
+          <div className="mt-4">
+            <LoadingPanel title="Running Recency-Biased & Zipfian simulations..." />
           </div>
         )}
 
         {!proofLoading && tradeOffProof && (
-          <div className="mt-6 space-y-6">
+          <div className="mt-5 space-y-5">
             <div className="grid gap-4 md:grid-cols-2">
-              <div className="rounded-xl border border-cyan-400/25 bg-cyan-400/5 p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
+              <div className="rounded-lg border border-slate-800 bg-[#0a0e17] p-4">
+                <p className="text-xs font-medium text-cyan-400">
                   Recency-Biased Winner: LRU
                 </p>
-                <p className="mt-1 text-sm font-semibold text-slate-100">
-                  LRU leads LFU by{" "}
+                <p className="mt-1 text-base font-semibold tabular-nums text-slate-100">
                   {recencyLruGap !== null
-                    ? `+${recencyLruGap.toFixed(2)} percentage points`
+                    ? `+${recencyLruGap.toFixed(2)} pp over LFU (+${Math.round((recencyLruGap / 100) * 10_000).toLocaleString()} hits)`
                     : "--"}
                 </p>
-                <p className="mt-1 text-xs text-slate-400">
-                  Stale historical frequencies pollute LFU during shifting hot
-                  windows, whereas LRU adapts immediately.
+                <p className="mt-1 text-xs text-slate-500">
+                  Sliding hot windows favor LRU; stale frequencies slow LFU.
                 </p>
               </div>
 
-              <div className="rounded-xl border border-purple-400/25 bg-purple-400/5 p-4">
-                <p className="text-xs font-semibold uppercase tracking-wider text-purple-300">
+              <div className="rounded-lg border border-slate-800 bg-[#0a0e17] p-4">
+                <p className="text-xs font-medium text-purple-400">
                   Zipfian Winner: LFU
                 </p>
-                <p className="mt-1 text-sm font-semibold text-slate-100">
-                  LFU leads LRU by{" "}
+                <p className="mt-1 text-base font-semibold tabular-nums text-slate-100">
                   {zipfianLfuGap !== null
-                    ? `+${zipfianLfuGap.toFixed(2)} percentage points`
+                    ? `+${zipfianLfuGap.toFixed(2)} pp over LRU (+${Math.round((zipfianLfuGap / 100) * 10_000).toLocaleString()} hits)`
                     : "--"}
                 </p>
-                <p className="mt-1 text-xs text-slate-400">
-                  Skewed traffic keeps the same popular SKUs hot long-term; LFU
-                  protects them from occasional cold bursts.
+                <p className="mt-1 text-xs text-slate-500">
+                  Skewed popularity favors LFU frequency retention.
                 </p>
               </div>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-2">
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead className="bg-[#111c2e] text-xs uppercase tracking-wider text-slate-400">
+            <div className="grid gap-5 lg:grid-cols-2">
+              <div className="overflow-x-auto rounded-lg border border-slate-800/80">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-[#0a0e17] uppercase tracking-wider text-slate-500">
                     <tr>
-                      <th className="px-4 py-3 font-medium">Policy</th>
-                      <th className="px-4 py-3 font-medium">Recency Hit %</th>
-                      <th className="px-4 py-3 font-medium">Zipfian Hit %</th>
+                      <th className="px-4 py-2.5 font-medium">Policy</th>
+                      <th className="px-4 py-2.5 font-medium">Recency Hit %</th>
+                      <th className="px-4 py-2.5 font-medium">Zipfian Hit %</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800 bg-[#0a1220]">
+                  <tbody className="divide-y divide-slate-800/80 bg-[#0c101a] tabular-nums">
                     {POLICIES.map((p) => {
                       const rec = tradeOffProof.recency.results.find(
                         (r) => r.algorithm === p.id
@@ -986,13 +962,13 @@ export function WorkloadLabView({
                       );
                       return (
                         <tr key={p.id}>
-                          <td className="px-4 py-3 font-semibold text-slate-100">
+                          <td className="px-4 py-2.5 font-medium text-slate-100">
                             {p.id}
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-cyan-300">
+                          <td className="px-4 py-2.5 font-mono text-cyan-300">
                             {rec ? formatHitRatio(rec.stats.hitRatio) : "--"}
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-purple-300">
+                          <td className="px-4 py-2.5 font-mono text-purple-300">
                             {zip ? formatHitRatio(zip.stats.hitRatio) : "--"}
                           </td>
                         </tr>
@@ -1002,42 +978,35 @@ export function WorkloadLabView({
                 </table>
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#0a1220] p-4">
-                <div className="h-56 w-full">
+              <div className="rounded-lg border border-slate-800/80 bg-[#0a0e17] p-4">
+                <div className="h-52 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={proofChartData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                       <XAxis
                         dataKey="policy"
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
                       />
                       <YAxis
                         domain={[0, 100]}
-                        stroke="#94a3b8"
-                        tick={{ fill: "#94a3b8", fontSize: 12 }}
+                        stroke="#64748b"
+                        tick={AXIS_TICK_STYLE}
                         unit="%"
                       />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: "#0e1728",
-                          borderColor: "#1e293b",
-                          borderRadius: "0.75rem",
-                          color: "#f1f5f9",
-                        }}
-                      />
+                      <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
                       <Legend
-                        wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }}
+                        wrapperStyle={{ fontSize: "11.5px", color: "#94a3b8" }}
                       />
                       <Bar
                         dataKey="Recency-Biased (%)"
                         fill="#22d3ee"
-                        radius={[4, 4, 0, 0]}
+                        radius={[3, 3, 0, 0]}
                       />
                       <Bar
                         dataKey="Zipfian (%)"
                         fill="#c084fc"
-                        radius={[4, 4, 0, 0]}
+                        radius={[3, 3, 0, 0]}
                       />
                     </BarChart>
                   </ResponsiveContainer>

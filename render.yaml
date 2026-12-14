@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: cachex-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /health
+    envVars:
+      - key: CACHEX_MAX_CONCURRENT
+        value: "2"
+      - key: CORS_ORIGINS
+        value: "*"
